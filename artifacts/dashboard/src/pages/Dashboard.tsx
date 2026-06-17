@@ -139,7 +139,7 @@ export default function Dashboard() {
             DERIV MARKET SCANNER
           </h1>
           <p className="text-xs text-muted-foreground font-mono mt-0.5">
-            EMA100(orange) · EMA350(purple) · TSI(55) · Supertrend(21,14) · CRASH=SELL · BOOM=BUY
+            EMA100(orange) · EMA350(purple) · TSI(55) · Supertrend(21,14) · BUY or SELL on any symbol
             {tradingConfig
               ? tradingConfig.trading_enabled
                 ? <span className="text-green-400"> · Auto-trading ON{tradingConfig.trade_on_demo_only ? " (demo)" : " (LIVE)"} · ${tradingConfig.stake} SL${tradingConfig.stop_loss} TP${tradingConfig.take_profit}</span>
@@ -268,59 +268,83 @@ export default function Dashboard() {
         {!isLoading && symbols.length > 0 && (
           <div className="rounded-lg border border-border/50 bg-card/20 p-4">
             <div className="text-xs font-mono text-foreground/60 font-semibold mb-3 uppercase tracking-widest">
-              ⚡ Signal Scanner — CRASH (SELL) · BOOM (BUY)
+              ⚡ Signal Scanner — All Symbols · BUY or SELL based on indicators
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               {symbols.map(s => {
-                const st         = (s as any).supertrend;
-                const tsiVals    = s.tsi?.values ?? [];
-                const recent10   = tsiVals.slice(-10);
-                const isCrash    = s.symbol.startsWith("CRASH");
-                const direction  = isCrash ? "SELL" : "BUY";
-                const tsiOk      = isCrash
-                  ? recent10.some(v => v >= 0.9)
-                  : recent10.some(v => v <= -0.9);
-                const stOk       = isCrash
-                  ? (st?.bearish_cross ?? false)
-                  : (st?.bullish_cross ?? false);
-                const ready      = tsiOk && stOk;
+                const st       = (s as any).supertrend;
+                const tsiVals  = s.tsi?.values ?? [];
+                const recent10 = tsiVals.slice(-10);
+                const tsiVal   = s.tsi?.value ?? 0;
+                const stDir    = st?.direction === 1 ? "↑" : st?.direction === -1 ? "↓" : "—";
+
+                // SELL: TSI overbought + bearish cross
+                const tsiSell  = recent10.some(v => v >= 0.9);
+                const stSell   = st?.bearish_cross ?? false;
+                const sellReady = tsiSell && stSell;
+
+                // BUY: TSI oversold + bullish cross
+                const tsiBuy  = recent10.some(v => v <= -0.9);
+                const stBuy   = st?.bullish_cross ?? false;
+                const buyReady = tsiBuy && stBuy;
+
+                const anyReady   = sellReady || buyReady;
                 const inCooldown = (tradingStatus.cooldowns[s.symbol] ?? 0) > 0;
-                const stDir      = st?.direction === 1 ? "↑" : st?.direction === -1 ? "↓" : "—";
+
+                const signalLabel = sellReady ? "SELL" : buyReady ? "BUY" : null;
+                const signalColor = sellReady
+                  ? "bg-red-500/15 text-red-400"
+                  : "bg-green-500/15 text-green-400";
+                const glowClass = sellReady
+                  ? "border-red-500/50 shadow-[0_0_12px_rgba(239,68,68,0.15)]"
+                  : buyReady
+                    ? "border-green-500/50 shadow-[0_0_12px_rgba(34,197,94,0.15)]"
+                    : "border-border/30 hover:border-border/60";
 
                 return (
                   <div
                     key={s.symbol}
-                    className={`rounded border bg-card p-3 cursor-pointer transition-colors ${
-                      ready
-                        ? "border-green-500/50 shadow-[0_0_12px_rgba(34,197,94,0.15)]"
-                        : "border-border/30 hover:border-border/60"
-                    }`}
+                    className={`rounded border bg-card p-3 cursor-pointer transition-colors ${glowClass}`}
                     onClick={() => setLocation(`/symbol/${s.symbol}`)}
                   >
                     <div className="flex justify-between items-center mb-2">
                       <span className="font-mono font-bold text-foreground text-sm">{s.symbol}</span>
-                      <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
-                        isCrash
-                          ? "bg-red-500/15 text-red-400"
-                          : "bg-green-500/15 text-green-400"
-                      }`}>{direction}</span>
+                      {signalLabel && (
+                        <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${signalColor}`}>
+                          {signalLabel}
+                        </span>
+                      )}
                     </div>
 
-                    {ready && !inCooldown && (
-                      <div className="text-xs font-bold text-green-400 animate-pulse mb-1.5">⚡ SIGNAL READY</div>
+                    {anyReady && !inCooldown && (
+                      <div className={`text-xs font-bold animate-pulse mb-1.5 ${sellReady ? "text-red-400" : "text-green-400"}`}>
+                        ⚡ {sellReady ? "SELL" : "BUY"} SIGNAL READY
+                      </div>
                     )}
                     {inCooldown && (
                       <div className="text-xs text-muted-foreground font-mono mb-1.5">⏱ cooldown {tradingStatus.cooldowns[s.symbol]}s</div>
                     )}
 
                     <div className="space-y-0.5">
-                      <div className={`text-xs font-mono flex items-center gap-1 ${tsiOk ? "text-green-400" : "text-muted-foreground/50"}`}>
-                        {tsiOk ? "✓" : "✗"} TSI(55) {isCrash ? "≥ +0.9" : "≤ −0.9"}
-                        <span className="text-muted-foreground/70 ml-auto">{s.tsi?.value.toFixed(3) ?? "—"}</span>
+                      {/* SELL conditions */}
+                      <div className="text-[10px] font-mono text-muted-foreground/50 uppercase tracking-wide mt-1">Sell signal</div>
+                      <div className={`text-xs font-mono flex items-center gap-1 ${tsiSell ? "text-red-400" : "text-muted-foreground/40"}`}>
+                        {tsiSell ? "✓" : "✗"} TSI ≥ +0.9
+                        <span className={`ml-auto ${Math.abs(tsiVal) > 0 ? (tsiVal > 0 ? "text-red-400" : "text-green-400") : "text-muted-foreground/50"}`}>
+                          {tsiVal >= 0 ? "+" : ""}{tsiVal.toFixed(3)}
+                        </span>
                       </div>
-                      <div className={`text-xs font-mono flex items-center gap-1 ${stOk ? "text-green-400" : "text-muted-foreground/50"}`}>
-                        {stOk ? "✓" : "✗"} ST {isCrash ? "bearish ×" : "bullish ×"}
-                        <span className="text-muted-foreground/70 ml-auto">{stDir}</span>
+                      <div className={`text-xs font-mono flex items-center gap-1 ${stSell ? "text-red-400" : "text-muted-foreground/40"}`}>
+                        {stSell ? "✓" : "✗"} ST bearish ×
+                        <span className="text-muted-foreground/60 ml-auto">{stDir}</span>
+                      </div>
+                      {/* BUY conditions */}
+                      <div className="text-[10px] font-mono text-muted-foreground/50 uppercase tracking-wide mt-1.5">Buy signal</div>
+                      <div className={`text-xs font-mono flex items-center gap-1 ${tsiBuy ? "text-green-400" : "text-muted-foreground/40"}`}>
+                        {tsiBuy ? "✓" : "✗"} TSI ≤ −0.9
+                      </div>
+                      <div className={`text-xs font-mono flex items-center gap-1 ${stBuy ? "text-green-400" : "text-muted-foreground/40"}`}>
+                        {stBuy ? "✓" : "✗"} ST bullish ×
                       </div>
                     </div>
                   </div>
@@ -392,8 +416,9 @@ export default function Dashboard() {
 
         <div className="text-xs font-mono text-muted-foreground border-t border-border pt-4">
           EMA100 (orange) / EMA350 (purple) · UPTREND: price &gt; EMA100 &gt; EMA350 · DOWNTREND: price &lt; EMA100 &lt; EMA350 ·
-          PULLBACK: In trend but price crossed back over EMA100 · TSI(55) = Pearson r · Oversold &lt; −0.9 · Overbought &gt; +0.9 ·
-          Trade signal = TSI extreme (last 10 bars) + Supertrend crossover · SL $0.50 · TP $2.00
+          PULLBACK: In trend but price crossed back over EMA100 · TSI(55) = Pearson r · Overbought ≥ +0.9 · Oversold ≤ −0.9 ·
+          SELL signal (any symbol): TSI ≥ +0.9 last 10 bars + Supertrend bearish crossover ·
+          BUY signal (any symbol): TSI ≤ −0.9 last 10 bars + Supertrend bullish crossover · SL $0.50 · TP $2.00
         </div>
       </main>
     </div>

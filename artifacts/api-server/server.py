@@ -497,24 +497,16 @@ async def _place_multiplier_trade(symbol: str, contract_type: str) -> Dict:
 
 
 async def _trigger_trade_if_confirmed(sym: Dict) -> None:
-    """Entry signals:
-      CRASH symbols (SELL / MULTDOWN):
-        1) TSI ≥ +0.9 in the last 10 bars  — overbought peak of rally
-        2) Supertrend bearish crossover     — bullish→bearish flip confirms crash
-        → MULTDOWN
-
-      BOOM symbols (BUY / MULTUP):
-        1) TSI ≤ −0.9 in the last 10 bars  — oversold trough of dip
-        2) Supertrend bullish crossover     — bearish→bullish flip confirms boom
-        → MULTUP
+    """Entry signals — applies to ALL symbols regardless of type:
+      SELL (MULTDOWN): TSI ≥ +0.9 in the last 10 bars + Supertrend bearish crossover
+      BUY  (MULTUP):  TSI ≤ −0.9 in the last 10 bars + Supertrend bullish crossover
+    Both signals are checked independently for every symbol.
+    If both fire simultaneously the stronger TSI extreme wins.
     """
     global _trade_log, _trade_cooldown
 
-    symbol   = sym["symbol"]
-    is_crash = symbol.startswith("CRASH")
-    is_boom  = symbol.startswith("BOOM")
-
-    if not is_crash and not is_boom:
+    symbol = sym["symbol"]
+    if symbol not in SYMBOL_CONFIG:
         return
 
     tsi        = sym.get("tsi")        or {}
@@ -525,18 +517,24 @@ async def _trigger_trade_if_confirmed(sym: Dict) -> None:
     tsi_val   = tsi.get("value", 0.0)
     st_val    = supertrend.get("value", 0.0)
 
-    if is_crash:
-        if not any(v >= TSI_OVERBOUGHT for v in recent_10):
-            return
-        if not supertrend.get("bearish_cross"):
-            return
-        contract_type = "MULTDOWN"
-    else:
-        if not any(v <= TSI_OVERSOLD for v in recent_10):
-            return
-        if not supertrend.get("bullish_cross"):
-            return
-        contract_type = "MULTUP"
+    sell_signal = (
+        any(v >= TSI_OVERBOUGHT for v in recent_10)
+        and supertrend.get("bearish_cross", False)
+    )
+    buy_signal = (
+        any(v <= TSI_OVERSOLD for v in recent_10)
+        and supertrend.get("bullish_cross", False)
+    )
+
+    if not sell_signal and not buy_signal:
+        return
+
+    # Both fired simultaneously — pick the stronger TSI extreme
+    if sell_signal and buy_signal:
+        sell_signal = abs(tsi_val - TSI_OVERBOUGHT) <= abs(tsi_val - TSI_OVERSOLD)
+        buy_signal  = not sell_signal
+
+    contract_type = "MULTDOWN" if sell_signal else "MULTUP"
 
     now = time.time()
     if now - _trade_cooldown.get(symbol, 0) < TRADE_COOLDOWN_SECS:
