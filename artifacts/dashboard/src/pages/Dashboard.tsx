@@ -8,17 +8,16 @@ type State = "PULLBACK" | "IN_TREND" | "SIDEWAYS";
 type Trend = "UPTREND" | "DOWNTREND" | "SIDEWAYS";
 
 interface TradeEntry {
-  timestamp:      string;
-  symbol:         string;
-  direction:      "BUY" | "SELL";
-  contract_type:  string;
-  trend:          string;
-  tsi:            number | null;
-  supertrend:     number | null;
-  supertrend_dir: number | null;
-  contract_id:    string | null;
-  ok:             boolean;
-  error?:         string;
+  timestamp:     string;
+  symbol:        string;
+  direction:     "BUY" | "SELL";
+  contract_type: string;
+  trend:         string;
+  hv:            number | null;
+  ema_cross:     string | null;
+  contract_id:   string | null;
+  ok:            boolean;
+  error?:        string;
 }
 
 interface TradingStatus {
@@ -46,15 +45,11 @@ function trendArrow(trend: Trend) {
   return <span className="text-gray-400 font-bold">⟷</span>;
 }
 
-function tsiDisplay(tsi: SymbolAnalysis["tsi"]) {
-  if (!tsi) return { label: "—", color: "text-muted-foreground", slope: 0, slopeColor: "text-gray-500", slopeArrow: "→" };
-  const vals  = tsi.values ?? [];
-  const slope = vals.length >= 5 ? vals[vals.length - 1] - vals[vals.length - 5] : 0;
-  const slopeArrow = slope >  0.003 ? "↑" : slope < -0.003 ? "↓" : "→";
-  const slopeColor = slope >  0.003 ? "text-green-400" : slope < -0.003 ? "text-red-400" : "text-gray-500";
-  if (tsi.is_oversold)   return { label: `${tsi.value.toFixed(3)} OVS`, color: "text-green-400", slope, slopeColor, slopeArrow };
-  if (tsi.is_overbought) return { label: `${tsi.value.toFixed(3)} OVB`, color: "text-red-400",   slope, slopeColor, slopeArrow };
-  return { label: tsi.value.toFixed(3), color: "text-cyan-400", slope, slopeColor, slopeArrow };
+function hvDisplay(hv: { value: number; below_threshold: boolean; values: number[] } | undefined) {
+  if (!hv) return { label: "—", color: "text-muted-foreground" };
+  const color = hv.below_threshold ? "text-green-400" : "text-amber-400";
+  const tag   = hv.below_threshold ? " OK" : " HI";
+  return { label: `${hv.value.toFixed(1)}%${tag}`, color };
 }
 
 interface SummaryCardProps {
@@ -139,7 +134,7 @@ export default function Dashboard() {
             DERIV MARKET SCANNER
           </h1>
           <p className="text-xs text-muted-foreground font-mono mt-0.5">
-            EMA100(orange) · EMA350(purple) · TSI(55) · Supertrend(21,14) · BUY or SELL on any symbol
+            EMA50(orange) · EMA200(purple) · HV(76) · CRASH=BUY · BOOM=SELL · signal fires on EMA cross + HV&lt;50
             {tradingConfig
               ? tradingConfig.trading_enabled
                 ? <span className="text-green-400"> · Auto-trading ON{tradingConfig.trade_on_demo_only ? " (demo)" : " (LIVE)"} · ${tradingConfig.stake} SL${tradingConfig.stop_loss} TP${tradingConfig.take_profit}</span>
@@ -204,17 +199,21 @@ export default function Dashboard() {
                     <th className="text-right px-4 py-3">Price</th>
                     <th className="text-right px-4 py-3">Vol%</th>
                     <th className="text-center px-4 py-3">State</th>
-                    <th className="text-right px-4 py-3">EMA100</th>
-                    <th className="text-right px-4 py-3">EMA350</th>
-                    <th className="text-center px-4 py-3">TSI(55)</th>
-                    <th className="text-center px-4 py-3">TSI Δ</th>
+                    <th className="text-right px-4 py-3">EMA50</th>
+                    <th className="text-right px-4 py-3">EMA200</th>
+                    <th className="text-center px-4 py-3">HV(76)</th>
+                    <th className="text-center px-4 py-3">Cross</th>
                   </tr>
                 </thead>
                 <tbody>
                   {symbols.map((sym: SymbolAnalysis) => {
-                    const { label: tsiLbl, color: tsiClr, slope, slopeColor, slopeArrow } = tsiDisplay(sym.tsi);
-                    const ema100 = (sym as any).ema100 as number | null | undefined;
-                    const ema350 = (sym as any).ema350 as number | null | undefined;
+                    const hv       = (sym as any).hv       as { value: number; below_threshold: boolean; values: number[] } | undefined;
+                    const emaCross = (sym as any).ema_cross as { bullish_cross: boolean; bearish_cross: boolean } | undefined;
+                    const ema50    = (sym as any).ema50  as number | null | undefined;
+                    const ema200   = (sym as any).ema200 as number | null | undefined;
+                    const { label: hvLbl, color: hvClr } = hvDisplay(hv);
+                    const crossLabel = emaCross?.bullish_cross ? "↑ BULL ×" : emaCross?.bearish_cross ? "↓ BEAR ×" : "—";
+                    const crossColor = emaCross?.bullish_cross ? "text-green-400" : emaCross?.bearish_cross ? "text-red-400" : "text-muted-foreground/40";
                     return (
                       <tr
                         key={sym.symbol}
@@ -242,18 +241,16 @@ export default function Dashboard() {
                           </span>
                         </td>
                         <td className="px-4 py-3 text-right tabular-nums text-xs text-orange-400">
-                          {ema100 != null ? ema100.toFixed(4) : "—"}
+                          {ema50 != null ? ema50.toFixed(4) : "—"}
                         </td>
                         <td className="px-4 py-3 text-right tabular-nums text-xs text-purple-400">
-                          {ema350 != null ? ema350.toFixed(4) : "—"}
+                          {ema200 != null ? ema200.toFixed(4) : "—"}
                         </td>
-                        <td className={`px-4 py-3 text-center text-xs font-bold tabular-nums ${tsiClr}`}>
-                          {tsiLbl}
+                        <td className={`px-4 py-3 text-center text-xs font-bold tabular-nums ${hvClr}`}>
+                          {hvLbl}
                         </td>
-                        <td className="px-4 py-3 text-center text-xs font-bold tabular-nums">
-                          <span className={slopeColor}>
-                            {slopeArrow} {slope !== 0 ? Math.abs(slope).toFixed(4) : "—"}
-                          </span>
+                        <td className={`px-4 py-3 text-center text-xs font-bold ${crossColor}`}>
+                          {crossLabel}
                         </td>
                       </tr>
                     );
@@ -268,38 +265,26 @@ export default function Dashboard() {
         {!isLoading && symbols.length > 0 && (
           <div className="rounded-lg border border-border/50 bg-card/20 p-4">
             <div className="text-xs font-mono text-foreground/60 font-semibold mb-3 uppercase tracking-widest">
-              ⚡ Signal Scanner — All Symbols · BUY or SELL based on indicators
+              ⚡ Signal Scanner — CRASH=BUY · BOOM=SELL · EMA50/200 cross + HV&lt;50
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               {symbols.map(s => {
-                const st       = (s as any).supertrend;
-                const tsiVals  = s.tsi?.values ?? [];
-                const recent10 = tsiVals.slice(-10);
-                const tsiVal   = s.tsi?.value ?? 0;
-                const stDir    = st?.direction === 1 ? "↑" : st?.direction === -1 ? "↓" : "—";
-
-                // SELL: TSI overbought + bearish cross
-                const tsiSell  = recent10.some(v => v >= 0.9);
-                const stSell   = st?.bearish_cross ?? false;
-                const sellReady = tsiSell && stSell;
-
-                // BUY: TSI oversold + bullish cross
-                const tsiBuy  = recent10.some(v => v <= -0.9);
-                const stBuy   = st?.bullish_cross ?? false;
-                const buyReady = tsiBuy && stBuy;
-
-                const anyReady   = sellReady || buyReady;
+                const hv        = (s as any).hv       as { value: number; below_threshold: boolean } | undefined;
+                const emaCross  = (s as any).ema_cross as { bullish_cross: boolean; bearish_cross: boolean } | undefined;
+                const isCrash   = s.symbol.startsWith("CRASH");
+                const hvOk      = hv?.below_threshold ?? false;
+                const crossOk   = isCrash
+                  ? (emaCross?.bullish_cross ?? false)
+                  : (emaCross?.bearish_cross ?? false);
+                const direction = isCrash ? "BUY" : "SELL";
+                const ready      = hvOk && crossOk;
                 const inCooldown = (tradingStatus.cooldowns[s.symbol] ?? 0) > 0;
 
-                const signalLabel = sellReady ? "SELL" : buyReady ? "BUY" : null;
-                const signalColor = sellReady
-                  ? "bg-red-500/15 text-red-400"
-                  : "bg-green-500/15 text-green-400";
-                const glowClass = sellReady
-                  ? "border-red-500/50 shadow-[0_0_12px_rgba(239,68,68,0.15)]"
-                  : buyReady
+                const glowClass = ready
+                  ? isCrash
                     ? "border-green-500/50 shadow-[0_0_12px_rgba(34,197,94,0.15)]"
-                    : "border-border/30 hover:border-border/60";
+                    : "border-red-500/50 shadow-[0_0_12px_rgba(239,68,68,0.15)]"
+                  : "border-border/30 hover:border-border/60";
 
                 return (
                   <div
@@ -309,42 +294,29 @@ export default function Dashboard() {
                   >
                     <div className="flex justify-between items-center mb-2">
                       <span className="font-mono font-bold text-foreground text-sm">{s.symbol}</span>
-                      {signalLabel && (
-                        <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${signalColor}`}>
-                          {signalLabel}
-                        </span>
-                      )}
+                      <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${isCrash ? "bg-green-500/15 text-green-400" : "bg-red-500/15 text-red-400"}`}>
+                        {direction}
+                      </span>
                     </div>
 
-                    {anyReady && !inCooldown && (
-                      <div className={`text-xs font-bold animate-pulse mb-1.5 ${sellReady ? "text-red-400" : "text-green-400"}`}>
-                        ⚡ {sellReady ? "SELL" : "BUY"} SIGNAL READY
+                    {ready && !inCooldown && (
+                      <div className={`text-xs font-bold animate-pulse mb-1.5 ${isCrash ? "text-green-400" : "text-red-400"}`}>
+                        ⚡ {direction} SIGNAL READY
                       </div>
                     )}
                     {inCooldown && (
                       <div className="text-xs text-muted-foreground font-mono mb-1.5">⏱ cooldown {tradingStatus.cooldowns[s.symbol]}s</div>
                     )}
 
-                    <div className="space-y-0.5">
-                      {/* SELL conditions */}
-                      <div className="text-[10px] font-mono text-muted-foreground/50 uppercase tracking-wide mt-1">Sell signal</div>
-                      <div className={`text-xs font-mono flex items-center gap-1 ${tsiSell ? "text-red-400" : "text-muted-foreground/40"}`}>
-                        {tsiSell ? "✓" : "✗"} TSI ≥ +0.9
-                        <span className={`ml-auto ${Math.abs(tsiVal) > 0 ? (tsiVal > 0 ? "text-red-400" : "text-green-400") : "text-muted-foreground/50"}`}>
-                          {tsiVal >= 0 ? "+" : ""}{tsiVal.toFixed(3)}
+                    <div className="space-y-0.5 mt-1">
+                      <div className={`text-xs font-mono flex items-center gap-1 ${hvOk ? (isCrash ? "text-green-400" : "text-red-400") : "text-muted-foreground/40"}`}>
+                        {hvOk ? "✓" : "✗"} HV(76) &lt; 50
+                        <span className={`ml-auto text-[10px] ${hvOk ? "text-green-400" : "text-amber-400"}`}>
+                          {hv ? `${hv.value.toFixed(1)}%` : "—"}
                         </span>
                       </div>
-                      <div className={`text-xs font-mono flex items-center gap-1 ${stSell ? "text-red-400" : "text-muted-foreground/40"}`}>
-                        {stSell ? "✓" : "✗"} ST bearish ×
-                        <span className="text-muted-foreground/60 ml-auto">{stDir}</span>
-                      </div>
-                      {/* BUY conditions */}
-                      <div className="text-[10px] font-mono text-muted-foreground/50 uppercase tracking-wide mt-1.5">Buy signal</div>
-                      <div className={`text-xs font-mono flex items-center gap-1 ${tsiBuy ? "text-green-400" : "text-muted-foreground/40"}`}>
-                        {tsiBuy ? "✓" : "✗"} TSI ≤ −0.9
-                      </div>
-                      <div className={`text-xs font-mono flex items-center gap-1 ${stBuy ? "text-green-400" : "text-muted-foreground/40"}`}>
-                        {stBuy ? "✓" : "✗"} ST bullish ×
+                      <div className={`text-xs font-mono flex items-center gap-1 ${crossOk ? (isCrash ? "text-green-400" : "text-red-400") : "text-muted-foreground/40"}`}>
+                        {crossOk ? "✓" : "✗"} EMA50 {isCrash ? "↑ above" : "↓ below"} EMA200
                       </div>
                     </div>
                   </div>
@@ -368,8 +340,8 @@ export default function Dashboard() {
                     <th className="text-left px-4 py-2">Time</th>
                     <th className="text-left px-4 py-2">Symbol</th>
                     <th className="text-center px-4 py-2">Direction</th>
-                    <th className="text-right px-4 py-2">TSI</th>
-                    <th className="text-right px-4 py-2">ST Dir</th>
+                    <th className="text-right px-4 py-2">HV(76)</th>
+                    <th className="text-center px-4 py-2">EMA Cross</th>
                     <th className="text-left px-4 py-2">Contract ID</th>
                     <th className="text-center px-4 py-2">Status</th>
                   </tr>
@@ -391,11 +363,11 @@ export default function Dashboard() {
                         </span>
                       </td>
                       <td className="px-4 py-2 text-right tabular-nums text-cyan-400">
-                        {t.tsi !== null ? t.tsi.toFixed(3) : "—"}
+                        {t.hv !== null ? `${t.hv}%` : "—"}
                       </td>
-                      <td className="px-4 py-2 text-right tabular-nums">
-                        <span className={t.supertrend_dir === 1 ? "text-green-400" : t.supertrend_dir === -1 ? "text-red-400" : "text-muted-foreground"}>
-                          {t.supertrend_dir === 1 ? "↑ UP" : t.supertrend_dir === -1 ? "↓ DN" : "—"}
+                      <td className="px-4 py-2 text-center">
+                        <span className={t.ema_cross === "bullish" ? "text-green-400" : t.ema_cross === "bearish" ? "text-red-400" : "text-muted-foreground"}>
+                          {t.ema_cross === "bullish" ? "↑ EMA50 >" : t.ema_cross === "bearish" ? "↓ EMA50 <" : "—"}
                         </span>
                       </td>
                       <td className="px-4 py-2 text-muted-foreground">
@@ -415,10 +387,11 @@ export default function Dashboard() {
         )}
 
         <div className="text-xs font-mono text-muted-foreground border-t border-border pt-4">
-          EMA100 (orange) / EMA350 (purple) · UPTREND: price &gt; EMA100 &gt; EMA350 · DOWNTREND: price &lt; EMA100 &lt; EMA350 ·
-          PULLBACK: In trend but price crossed back over EMA100 · TSI(55) = Pearson r · Overbought ≥ +0.9 · Oversold ≤ −0.9 ·
-          SELL signal (any symbol): TSI ≥ +0.9 last 10 bars + Supertrend bearish crossover ·
-          BUY signal (any symbol): TSI ≤ −0.9 last 10 bars + Supertrend bullish crossover · SL $0.50 · TP $2.00
+          EMA50 (orange) / EMA200 (purple) · UPTREND: price &gt; EMA50 &gt; EMA200 · DOWNTREND: price &lt; EMA50 &lt; EMA200 ·
+          PULLBACK: In trend but price crossed back over EMA50 ·
+          HV(76) = Historical Volatility, period 76 bars · Filter: only trade when HV &lt; 50 ·
+          CRASH: BUY when EMA50 crosses above EMA200 + HV &lt; 50 ·
+          BOOM: SELL when EMA50 crosses below EMA200 + HV &lt; 50 · SL $0.50 · TP $2.00
         </div>
       </main>
     </div>

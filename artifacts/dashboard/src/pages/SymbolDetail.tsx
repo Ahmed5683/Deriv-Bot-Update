@@ -41,43 +41,46 @@ export default function SymbolDetail() {
     (s: SymbolAnalysis) => s.symbol === symbol
   );
 
-  const tsi        = symData?.tsi;
-  const supertrend = (symData as any)?.supertrend as {
-    value: number; direction: number; bullish_cross: boolean; bearish_cross: boolean;
-    values: number[]; directions: number[];
-  } | undefined;
+  const hv       = (symData as any)?.hv       as { value: number; below_threshold: boolean; values: number[] } | undefined;
+  const emaCross = (symData as any)?.ema_cross as { bullish_cross: boolean; bearish_cross: boolean } | undefined;
 
-  const chartST  = (chart as any)?.supertrend as typeof supertrend;
-  const stData   = chartST ?? supertrend;
+  const chartHv       = (chart as any)?.hv       as typeof hv;
+  const chartEmaCross = (chart as any)?.ema_cross as typeof emaCross;
 
-  const ema100     = (symData as any)?.ema100 as number | null | undefined;
-  const ema350     = (symData as any)?.ema350 as number | null | undefined;
+  const displayHv       = chartHv       ?? hv;
+  const displayEmaCross = chartEmaCross ?? emaCross;
 
-  const chartEma100 = (chart as any)?.ema100 as number | null | undefined;
-  const chartEma350 = (chart as any)?.ema350 as number | null | undefined;
+  const ema50  = (symData as any)?.ema50  as number | null | undefined;
+  const ema200 = (symData as any)?.ema200 as number | null | undefined;
 
-  const ema100_values: number[] = (chart as any)?.ema100_values ?? [];
-  const ema350_values: number[] = (chart as any)?.ema350_values ?? [];
+  const chartEma50  = (chart as any)?.ema50  as number | null | undefined;
+  const chartEma200 = (chart as any)?.ema200 as number | null | undefined;
 
-  const displayEma100 = chartEma100 ?? ema100;
-  const displayEma350 = chartEma350 ?? ema350;
+  const ema50_values:  number[] = (chart as any)?.ema50_values  ?? [];
+  const ema200_values: number[] = (chart as any)?.ema200_values ?? [];
 
-  const tsiColor =
-    tsi?.is_oversold   ? "text-green-400" :
-    tsi?.is_overbought ? "text-red-400"   : "text-cyan-400";
-  const tsiTag =
-    tsi?.is_oversold   ? "OVERSOLD"   :
-    tsi?.is_overbought ? "OVERBOUGHT" : "NEUTRAL";
+  const displayEma50  = chartEma50  ?? ema50;
+  const displayEma200 = chartEma200 ?? ema200;
 
   const trend = chart?.trend ?? symData?.trend ?? "";
 
-  const stDirLabel = stData
-    ? stData.direction === 1 ? "BULLISH ↑" : "BEARISH ↓"
-    : "—";
-  const stColor = stData
-    ? stData.direction === 1 ? "text-green-400" : "text-red-400"
-    : "text-[#9ca3af]";
-  const stCrossTag = stData?.bullish_cross ? " ▲ BULL ×" : stData?.bearish_cross ? " ▼ BEAR ×" : "";
+  const isCrash = symbol?.startsWith("CRASH") ?? false;
+  const isBoom  = symbol?.startsWith("BOOM")  ?? false;
+
+  const hvColor   = displayHv?.below_threshold ? "text-green-400" : "text-amber-400";
+  const hvLabel   = displayHv?.below_threshold ? "LOW (trade OK)" : "HIGH (no trade)";
+
+  const crossTag  = displayEmaCross?.bullish_cross
+    ? " ▲ BULL ×"
+    : displayEmaCross?.bearish_cross
+    ? " ▼ BEAR ×"
+    : "";
+
+  const signalActive = displayHv?.below_threshold && (
+    (isCrash && displayEmaCross?.bullish_cross) ||
+    (isBoom  && displayEmaCross?.bearish_cross)
+  );
+  const signalDir = isCrash ? "BUY" : "SELL";
 
   const stateColor =
     symData?.trend === "UPTREND"   && symData?.state === "IN_TREND"  ? "text-green-400" :
@@ -150,14 +153,19 @@ export default function SymbolDetail() {
       <div className="px-5 py-2 flex items-center gap-5 border-b border-[#1e293b] bg-[#0d1117]">
         <div className="flex items-center gap-1.5 text-xs font-mono text-[#9ca3af]">
           <span style={{ color: "#f97316" }} className="text-base leading-none">●</span>
-          <span style={{ color: "#f97316" }} className="font-bold">EMA100</span>
+          <span style={{ color: "#f97316" }} className="font-bold">EMA50</span>
           <span className="text-[#6b7280]">— Fast trend</span>
         </div>
         <div className="flex items-center gap-1.5 text-xs font-mono text-[#9ca3af]">
           <span style={{ color: "#a855f7" }} className="text-base leading-none">●</span>
-          <span style={{ color: "#a855f7" }} className="font-bold">EMA350</span>
+          <span style={{ color: "#a855f7" }} className="font-bold">EMA200</span>
           <span className="text-[#6b7280]">— Slow trend</span>
         </div>
+        {signalActive && (
+          <span className={`ml-2 text-xs font-bold font-mono animate-pulse ${isCrash ? "text-green-400" : "text-red-400"}`}>
+            ⚡ {signalDir} SIGNAL ACTIVE
+          </span>
+        )}
         {trend && (
           <span className={`ml-auto text-xs font-bold font-mono ${trendColor}`}>
             {trend}
@@ -168,32 +176,32 @@ export default function SymbolDetail() {
       {/* ── Chart subtitle ────────────────────────────────────── */}
       <div className="px-5 pt-2 pb-1">
         <span className="text-[11px] font-mono text-[#6b7280]">
-          {symbol} — last {chart?.bar_count ?? 1000} candles (1m) · EMA100(orange) · EMA350(purple)
+          {symbol} — last {chart?.bar_count ?? 700} candles (1m) · EMA50(orange) · EMA200(purple)
         </span>
       </div>
 
       {/* ── Stats row ────────────────────────────────────────── */}
       {symData && (
         <div className="px-5 pb-2 flex flex-wrap gap-2">
-          <StatPill label="Volatility" value={`${symData.volatility.toFixed(1)}%`} color="text-foreground" />
-          {displayEma100 != null && (
-            <StatPill label="EMA100" value={displayEma100.toFixed(4)} color="text-orange-400" />
+          <StatPill label="Volatility (20-bar)" value={`${symData.volatility.toFixed(1)}%`} color="text-foreground" />
+          {displayEma50 != null && (
+            <StatPill label="EMA50" value={displayEma50.toFixed(4)} color="text-orange-400" />
           )}
-          {displayEma350 != null && (
-            <StatPill label="EMA350" value={displayEma350.toFixed(4)} color="text-purple-400" />
+          {displayEma200 != null && (
+            <StatPill label="EMA200" value={displayEma200.toFixed(4)} color="text-purple-400" />
           )}
-          {tsi && (
+          {displayHv && (
             <StatPill
-              label="TSI(55) Pearson r"
-              value={`${tsi.value >= 0 ? "+" : ""}${tsi.value.toFixed(3)}  ${tsiTag}`}
-              color={tsiColor}
+              label={`HV(${76})${crossTag}`}
+              value={`${displayHv.value.toFixed(2)}%  ${hvLabel}`}
+              color={hvColor}
             />
           )}
-          {stData && (
+          {displayEmaCross && (displayEmaCross.bullish_cross || displayEmaCross.bearish_cross) && (
             <StatPill
-              label={`Supertrend(21,14)${stCrossTag}`}
-              value={`${stData.value.toFixed(4)}  ${stDirLabel}`}
-              color={stColor}
+              label="EMA Cross"
+              value={displayEmaCross.bullish_cross ? "EMA50 crossed ↑ ABOVE EMA200" : "EMA50 crossed ↓ BELOW EMA200"}
+              color={displayEmaCross.bullish_cross ? "text-green-400" : "text-red-400"}
             />
           )}
         </div>
@@ -217,11 +225,8 @@ export default function SymbolDetail() {
             <CandleChart
               candles={chart?.candles ?? []}
               trend={trend}
-              tsiValues={tsi?.values ?? []}
-              supertrendValues={stData?.values ?? []}
-              supertrendDirections={stData?.directions ?? []}
-              ema100Values={ema100_values}
-              ema350Values={ema350_values}
+              ema50Values={ema50_values}
+              ema200Values={ema200_values}
             />
           )}
         </div>
@@ -229,14 +234,13 @@ export default function SymbolDetail() {
 
       {/* ── Footer ────────────────────────────────────────────── */}
       <div className="px-5 pb-5 text-[10px] font-mono text-[#4b5563]">
-        EMA100 (orange) = 100-period exponential moving average ·
-        EMA350 (purple) = 350-period exponential moving average ·
-        UPTREND: price &gt; EMA100 &gt; EMA350 · DOWNTREND: price &lt; EMA100 &lt; EMA350 ·
-        PULLBACK: in trend but price crosses back over EMA100 ·
-        TSI(55) = Pearson r (−1 to +1) · Oversold ≤ −0.9 · Overbought ≥ +0.9 ·
-        Supertrend(21, 14) = ATR-based trend line ·
-        CRASH: SELL when TSI ≥ +0.9 (last 10 bars) + Supertrend bearish crossover ·
-        BOOM: BUY when TSI ≤ −0.9 (last 10 bars) + Supertrend bullish crossover
+        EMA50 (orange) = 50-period exponential moving average ·
+        EMA200 (purple) = 200-period exponential moving average ·
+        UPTREND: price &gt; EMA50 &gt; EMA200 · DOWNTREND: price &lt; EMA50 &lt; EMA200 ·
+        PULLBACK: in trend but price crosses back over EMA50 ·
+        HV(76) = Historical Volatility, period 76 · Filter: only trade when HV &lt; 50 ·
+        CRASH: BUY when EMA50 crosses above EMA200 + HV &lt; 50 ·
+        BOOM: SELL when EMA50 crosses below EMA200 + HV &lt; 50
       </div>
     </div>
   );

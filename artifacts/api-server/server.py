@@ -42,23 +42,20 @@ SYMBOL_CONFIG = {
     "BOOM1000":  {"multiplier": 300, "name": "Boom 1000"},
 }
 
-# ── Indicator settings ──────────────────────────────────────
-TSI_PERIOD          = 55     # Pearson r trend strength — user-specified period
-TSI_OVERSOLD        = -0.9
-TSI_OVERBOUGHT      =  0.9
-SUPERTREND_PERIOD   = 21
-SUPERTREND_FACTOR   = 14.0
-
 # ── EMA settings ─────────────────────────────────────────────
-EMA_FAST            = 100    # EMA 100 (orange)
-EMA_SLOW            = 350    # EMA 350 (purple)
+EMA_FAST            = 50     # EMA 50  (orange)
+EMA_SLOW            = 200    # EMA 200 (purple)
+
+# ── Historical Volatility settings ───────────────────────────
+HV_PERIOD           = 76     # look-back window for HV
+HV_THRESHOLD        = 50.0   # only trade when HV < this value (percent)
 
 CACHE_TTL           = 60
 TRADE_COOLDOWN_SECS = 300
 
-# Need enough candles for EMA350 warmup + analysis headroom
-ANALYSIS_CANDLES    = 700
-CHART_CANDLES       = 1000
+# Need enough candles for EMA200 warmup + HV period + analysis headroom
+ANALYSIS_CANDLES    = 500
+CHART_CANDLES       = 700
 
 _analysis_cache:      Optional[Dict] = None
 _analysis_cache_time: float = 0
@@ -126,86 +123,102 @@ def _ema(prices: List[float], period: int) -> List[float]:
 
 def get_ema_trend(closes: List[float]) -> Dict[str, Any]:
     """
-    Compute EMA100 and EMA350 and classify trend.
-    UPTREND:   price > EMA100 > EMA350
-    DOWNTREND: price < EMA100 < EMA350
-    SIDEWAYS:  neither condition met
+    Compute EMA50 and EMA200, classify trend, and detect crossovers.
+    UPTREND:       price > EMA50 > EMA200
+    DOWNTREND:     price < EMA50 < EMA200
+    SIDEWAYS:      neither condition met
+    bullish_cross: EMA50 just crossed above EMA200 (current bar)
+    bearish_cross: EMA50 just crossed below EMA200 (current bar)
     """
-    price       = closes[-1]
-    ema100_vals = _ema(closes, EMA_FAST)
-    ema350_vals = _ema(closes, EMA_SLOW)
+    price      = closes[-1]
+    ema50_vals  = _ema(closes, EMA_FAST)
+    ema200_vals = _ema(closes, EMA_SLOW)
 
-    if not ema100_vals or not ema350_vals:
+    if not ema50_vals or not ema200_vals:
         return {
-            "trend":        "SIDEWAYS",
-            "ema100":       None,
-            "ema350":       None,
-            "ema100_vals":  ema100_vals,
-            "ema350_vals":  ema350_vals,
+            "trend":         "SIDEWAYS",
+            "ema50":         None,
+            "ema200":        None,
+            "ema50_vals":    ema50_vals,
+            "ema200_vals":   ema200_vals,
+            "bullish_cross": False,
+            "bearish_cross": False,
         }
 
-    ema100 = round(ema100_vals[-1], 4)
-    ema350 = round(ema350_vals[-1], 4)
+    ema50  = round(ema50_vals[-1],  4)
+    ema200 = round(ema200_vals[-1], 4)
 
-    if price > ema100 and ema100 > ema350:
+    if price > ema50 and ema50 > ema200:
         trend = "UPTREND"
-    elif price < ema100 and ema100 < ema350:
+    elif price < ema50 and ema50 < ema200:
         trend = "DOWNTREND"
     else:
         trend = "SIDEWAYS"
 
+    # Crossover: compare the last two bars (both arrays end on the same close)
+    bullish_cross = False
+    bearish_cross = False
+    if len(ema50_vals) >= 2 and len(ema200_vals) >= 2:
+        prev50  = ema50_vals[-2]
+        prev200 = ema200_vals[-2]
+        curr50  = ema50_vals[-1]
+        curr200 = ema200_vals[-1]
+        bullish_cross = (prev50 <= prev200) and (curr50 > curr200)
+        bearish_cross = (prev50 >= prev200) and (curr50 < curr200)
+
     return {
-        "trend":       trend,
-        "ema100":      ema100,
-        "ema350":      ema350,
-        "ema100_vals": ema100_vals,
-        "ema350_vals": ema350_vals,
+        "trend":         trend,
+        "ema50":         ema50,
+        "ema200":        ema200,
+        "ema50_vals":    ema50_vals,
+        "ema200_vals":   ema200_vals,
+        "bullish_cross": bullish_cross,
+        "bearish_cross": bearish_cross,
     }
 
 
-def detect_ema_state(price: float, trend: str, ema100: float, ema350: float,
-                     tsi_val: float) -> Dict[str, Any]:
+def detect_ema_state(price: float, trend: str, ema50: float, ema200: float) -> Dict[str, Any]:
     """
-    Classify market state using EMA100/350.
-    PULLBACK:  In UPTREND but price < EMA100 (pulling back to EMA)
-               In DOWNTREND but price > EMA100 (pulling back to EMA)
-    IN_TREND:  Fully aligned
+    Classify market state using EMA50/200.
+    PULLBACK:  In UPTREND but price < EMA50 (pulling back to fast EMA)
+               In DOWNTREND but price > EMA50
+    IN_TREND:  Fully aligned with both EMAs
     SIDEWAYS:  EMAs not aligned
     """
     if trend == "UPTREND":
-        if price < ema100:
+        if price < ema50:
             return {
                 "state":       "PULLBACK",
                 "bos_level":   None,
                 "choch_level": None,
-                "description": f"Pullback ▲ Price {price:.4f} below EMA100 {ema100:.4f} · EMA100 > EMA350 · TSI {tsi_val:+.3f}",
+                "description": f"Pullback ▲ Price {price:.4f} below EMA50 {ema50:.4f} · EMA50 > EMA200",
             }
         return {
             "state":       "IN_TREND",
             "bos_level":   None,
             "choch_level": None,
-            "description": f"Uptrend · Price {price:.4f} > EMA100 {ema100:.4f} > EMA350 {ema350:.4f}",
+            "description": f"Uptrend · Price {price:.4f} > EMA50 {ema50:.4f} > EMA200 {ema200:.4f}",
         }
     elif trend == "DOWNTREND":
-        if price > ema100:
+        if price > ema50:
             return {
                 "state":       "PULLBACK",
                 "bos_level":   None,
                 "choch_level": None,
-                "description": f"Pullback ▼ Price {price:.4f} above EMA100 {ema100:.4f} · EMA100 < EMA350 · TSI {tsi_val:+.3f}",
+                "description": f"Pullback ▼ Price {price:.4f} above EMA50 {ema50:.4f} · EMA50 < EMA200",
             }
         return {
             "state":       "IN_TREND",
             "bos_level":   None,
             "choch_level": None,
-            "description": f"Downtrend · Price {price:.4f} < EMA100 {ema100:.4f} < EMA350 {ema350:.4f}",
+            "description": f"Downtrend · Price {price:.4f} < EMA50 {ema50:.4f} < EMA200 {ema200:.4f}",
         }
     else:
         return {
             "state":       "SIDEWAYS",
             "bos_level":   None,
             "choch_level": None,
-            "description": f"Sideways · EMA100 {ema100:.4f} ≈ EMA350 {ema350:.4f} · price {price:.4f}",
+            "description": f"Sideways · EMA50 {ema50:.4f} ≈ EMA200 {ema200:.4f} · price {price:.4f}",
         }
 
 
@@ -213,94 +226,33 @@ def detect_ema_state(price: float, trend: str, ema100: float, ema350: float,
 # Indicators
 # ──────────────────────────────────────────────────
 
-def calc_tsi(closes: List[float], period: int = TSI_PERIOD) -> Dict:
-    """Trend Strength Index — Pearson's r, range −1 to +1."""
+def calc_hv(closes: List[float], period: int = HV_PERIOD) -> Dict:
+    """Historical Volatility — std-dev of log returns scaled by sqrt(period).
+    HV = std(log_returns[-period:]) * sqrt(period) * 100  (percent)
+    A value below HV_THRESHOLD (50) indicates a low-volatility environment
+    suitable for EMA crossover entries.
+    """
+    if len(closes) < period + 1:
+        return {"value": 0.0, "below_threshold": False, "values": []}
+
+    log_rets = [
+        math.log(closes[i] / closes[i - 1])
+        for i in range(1, len(closes))
+        if closes[i - 1] > 0
+    ]
     values: List[float] = []
-    xs = list(range(period))
-    mx = (period - 1) / 2.0
-    sx = sum((x - mx) ** 2 for x in xs)
-    for end in range(period, len(closes) + 1):
-        window = closes[end - period:end]
-        my    = sum(window) / period
-        num   = sum((xs[i] - mx) * (window[i] - my) for i in range(period))
-        sy    = sum((window[i] - my) ** 2 for i in range(period))
-        denom = math.sqrt(sx * sy)
-        values.append(round(num / denom if denom else 0.0, 4))
+    for end in range(period, len(log_rets) + 1):
+        window = log_rets[end - period:end]
+        mean   = sum(window) / period
+        var    = sum((x - mean) ** 2 for x in window) / period
+        hv     = round(math.sqrt(var) * math.sqrt(period) * 100, 2)
+        values.append(hv)
+
     current = values[-1] if values else 0.0
     return {
-        "value":         current,
-        "is_oversold":   current < TSI_OVERSOLD,
-        "is_overbought": current > TSI_OVERBOUGHT,
-        "values":        values[-100:],
-    }
-
-
-def calc_supertrend(highs: List[float], lows: List[float], closes: List[float],
-                    period: int = SUPERTREND_PERIOD, factor: float = SUPERTREND_FACTOR) -> Dict:
-    """Supertrend indicator using Wilder's ATR.
-    direction:    1  = bullish (price above ST line)
-                 -1  = bearish (price below ST line)
-    bullish_cross: True on the bar where trend flips bearish → bullish
-    bearish_cross: True on the bar where trend flips bullish → bearish
-    """
-    n = len(closes)
-    empty = {"value": 0.0, "direction": 1,
-             "bullish_cross": False, "bearish_cross": False,
-             "values": [], "directions": []}
-    if n < period + 2:
-        return empty
-
-    tr = [max(highs[i+1] - lows[i+1],
-              abs(highs[i+1] - closes[i]),
-              abs(lows[i+1]  - closes[i]))
-          for i in range(n - 1)]
-    if len(tr) < period:
-        return empty
-
-    atr_vals = [sum(tr[:period]) / period]
-    for i in range(period, len(tr)):
-        atr_vals.append((atr_vals[-1] * (period - 1) + tr[i]) / period)
-
-    final_upper: List[float] = [0.0] * n
-    final_lower: List[float] = [0.0] * n
-    direction:   List[int]   = [1]   * n
-
-    for i in range(period, n):
-        k   = i - period
-        hl2 = (highs[i] + lows[i]) / 2.0
-        atr = atr_vals[k]
-        bu  = hl2 + factor * atr
-        bl  = hl2 - factor * atr
-
-        if i == period:
-            final_upper[i] = bu
-            final_lower[i] = bl
-            direction[i]   = 1
-        else:
-            final_upper[i] = bu if (bu < final_upper[i-1] or closes[i-1] > final_upper[i-1]) else final_upper[i-1]
-            final_lower[i] = bl if (bl > final_lower[i-1] or closes[i-1] < final_lower[i-1]) else final_lower[i-1]
-
-            if   direction[i-1] == -1 and closes[i] > final_upper[i]:
-                direction[i] = 1
-            elif direction[i-1] ==  1 and closes[i] < final_lower[i]:
-                direction[i] = -1
-            else:
-                direction[i] = direction[i-1]
-
-    st_vals = [round(final_lower[i] if direction[i] == 1 else final_upper[i], 4)
-               for i in range(period, n)]
-    st_dirs = direction[period:]
-
-    curr_dir = direction[-1]
-    prev_dir = direction[-2]
-
-    return {
-        "value":          st_vals[-1] if st_vals else 0.0,
-        "direction":      curr_dir,
-        "bullish_cross":  prev_dir == -1 and curr_dir ==  1,
-        "bearish_cross":  prev_dir ==  1 and curr_dir == -1,
-        "values":         st_vals[-100:],
-        "directions":     st_dirs[-100:],
+        "value":           current,
+        "below_threshold": current < HV_THRESHOLD,
+        "values":          values[-100:],
     }
 
 
@@ -311,7 +263,7 @@ def calc_supertrend(highs: List[float], lows: List[float], closes: List[float],
 async def analyze_symbol(symbol: str, config: Dict) -> Optional[Dict]:
     try:
         candles = await fetch_candles_ws(symbol, ANALYSIS_CANDLES)
-        if len(candles) < EMA_SLOW + 10:
+        if len(candles) < EMA_SLOW + HV_PERIOD + 10:
             return None
 
         highs  = [float(c["high"])  for c in candles]
@@ -319,37 +271,38 @@ async def analyze_symbol(symbol: str, config: Dict) -> Optional[Dict]:
         closes = [float(c["close"]) for c in candles]
         price  = closes[-1]
 
-        ema_data   = get_ema_trend(closes)
-        trend      = ema_data["trend"]
-        ema100     = ema_data["ema100"]
-        ema350     = ema_data["ema350"]
+        ema_data = get_ema_trend(closes)
+        trend    = ema_data["trend"]
+        ema50    = ema_data["ema50"]
+        ema200   = ema_data["ema200"]
 
-        tsi        = calc_tsi(closes, TSI_PERIOD)
-        supertrend = calc_supertrend(highs, lows, closes, SUPERTREND_PERIOD, SUPERTREND_FACTOR)
-
-        state_info = detect_ema_state(price, trend, ema100 or 0, ema350 or 0, tsi["value"])
+        hv         = calc_hv(closes, HV_PERIOD)
+        state_info = detect_ema_state(price, trend, ema50 or 0, ema200 or 0)
 
         volatility = round(
             ((max(highs[-20:]) - min(lows[-20:])) / min(lows[-20:])) * 100, 1
         ) if len(highs) >= 20 else 0.0
 
         return {
-            "symbol":      symbol,
-            "name":        config["name"],
-            "price":       round(price, 4),
-            "volatility":  volatility,
-            "state":       state_info["state"],
-            "trend":       trend,
-            "ema100":      ema100,
-            "ema350":      ema350,
-            "support":     ema100 if trend == "UPTREND" else ema350,
-            "resistance":  ema350 if trend == "UPTREND" else ema100,
-            "bos_level":   state_info.get("bos_level"),
-            "choch_level": state_info.get("choch_level"),
-            "description": state_info["description"],
-            "tsi":         tsi,
-            "supertrend":  supertrend,
-            "last_updated": datetime.utcnow().isoformat(),
+            "symbol":        symbol,
+            "name":          config["name"],
+            "price":         round(price, 4),
+            "volatility":    volatility,
+            "state":         state_info["state"],
+            "trend":         trend,
+            "ema50":         ema50,
+            "ema200":        ema200,
+            "support":       ema50  if trend == "UPTREND"   else ema200,
+            "resistance":    ema200 if trend == "UPTREND"   else ema50,
+            "bos_level":     state_info.get("bos_level"),
+            "choch_level":   state_info.get("choch_level"),
+            "description":   state_info["description"],
+            "hv":            hv,
+            "ema_cross": {
+                "bullish_cross": ema_data["bullish_cross"],
+                "bearish_cross": ema_data["bearish_cross"],
+            },
+            "last_updated":  datetime.utcnow().isoformat(),
         }
 
     except Exception as e:
@@ -401,20 +354,17 @@ async def run_full_analysis() -> Dict:
 async def build_chart_data(symbol: str) -> Dict:
     candles = await fetch_candles_ws(symbol, CHART_CANDLES)
 
-    highs  = [float(c["high"])  for c in candles]
-    lows   = [float(c["low"])   for c in candles]
     closes = [float(c["close"]) for c in candles]
 
-    ema_data   = get_ema_trend(closes)
-    trend      = ema_data["trend"]
-    ema100     = ema_data["ema100"]
-    ema350     = ema_data["ema350"]
+    ema_data    = get_ema_trend(closes)
+    trend       = ema_data["trend"]
+    ema50       = ema_data["ema50"]
+    ema200      = ema_data["ema200"]
 
-    # EMA arrays aligned to closes (starting from index EMA_FAST-1 / EMA_SLOW-1)
-    ema100_vals = [round(v, 4) for v in ema_data["ema100_vals"]]
-    ema350_vals = [round(v, 4) for v in ema_data["ema350_vals"]]
+    ema50_vals  = [round(v, 4) for v in ema_data["ema50_vals"]]
+    ema200_vals = [round(v, 4) for v in ema_data["ema200_vals"]]
 
-    supertrend = calc_supertrend(highs, lows, closes, SUPERTREND_PERIOD, SUPERTREND_FACTOR)
+    hv = calc_hv(closes, HV_PERIOD)
 
     candle_data = [
         {"time": c["epoch"], "open": float(c["open"]), "high": float(c["high"]),
@@ -422,16 +372,20 @@ async def build_chart_data(symbol: str) -> Dict:
         for c in candles
     ]
     return {
-        "symbol":       symbol,
-        "trend":        trend,
-        "candles":      candle_data,
-        "ema100_values": ema100_vals,
-        "ema350_values": ema350_vals,
-        "ema100":       ema100,
-        "ema350":       ema350,
-        "supertrend":   supertrend,
-        "bar_count":    len(candles),
-        "last_updated": datetime.utcnow().isoformat(),
+        "symbol":        symbol,
+        "trend":         trend,
+        "candles":       candle_data,
+        "ema50_values":  ema50_vals,
+        "ema200_values": ema200_vals,
+        "ema50":         ema50,
+        "ema200":        ema200,
+        "hv":            hv,
+        "ema_cross": {
+            "bullish_cross": ema_data["bullish_cross"],
+            "bearish_cross": ema_data["bearish_cross"],
+        },
+        "bar_count":     len(candles),
+        "last_updated":  datetime.utcnow().isoformat(),
     }
 
 
@@ -497,73 +451,63 @@ async def _place_multiplier_trade(symbol: str, contract_type: str) -> Dict:
 
 
 async def _trigger_trade_if_confirmed(sym: Dict) -> None:
-    """Entry signals — applies to ALL symbols regardless of type:
-      SELL (MULTDOWN): TSI ≥ +0.9 in the last 10 bars + Supertrend bearish crossover
-      BUY  (MULTUP):  TSI ≤ −0.9 in the last 10 bars + Supertrend bullish crossover
-    Both signals are checked independently for every symbol.
-    If both fire simultaneously the stronger TSI extreme wins.
+    """Entry signals — symbol-type aware:
+      CRASH symbols → BUY (MULTUP):   EMA50 crossed above EMA200 + HV < 50
+      BOOM  symbols → SELL (MULTDOWN): EMA50 crossed below EMA200 + HV < 50
     """
     global _trade_log, _trade_cooldown
 
-    symbol = sym["symbol"]
-    if symbol not in SYMBOL_CONFIG:
+    symbol   = sym["symbol"]
+    is_crash = symbol.startswith("CRASH")
+    is_boom  = symbol.startswith("BOOM")
+
+    if not is_crash and not is_boom:
         return
 
-    tsi        = sym.get("tsi")        or {}
-    supertrend = sym.get("supertrend") or {}
+    hv        = sym.get("hv")        or {}
+    ema_cross = sym.get("ema_cross") or {}
 
-    tsi_vals  = tsi.get("values", [])
-    recent_10 = tsi_vals[-10:] if len(tsi_vals) >= 10 else tsi_vals
-    tsi_val   = tsi.get("value", 0.0)
-    st_val    = supertrend.get("value", 0.0)
-
-    sell_signal = (
-        any(v >= TSI_OVERBOUGHT for v in recent_10)
-        and supertrend.get("bearish_cross", False)
-    )
-    buy_signal = (
-        any(v <= TSI_OVERSOLD for v in recent_10)
-        and supertrend.get("bullish_cross", False)
-    )
-
-    if not sell_signal and not buy_signal:
+    # HV filter — only trade in low-volatility conditions
+    if not hv.get("below_threshold", False):
         return
 
-    # Both fired simultaneously — pick the stronger TSI extreme
-    if sell_signal and buy_signal:
-        sell_signal = abs(tsi_val - TSI_OVERBOUGHT) <= abs(tsi_val - TSI_OVERSOLD)
-        buy_signal  = not sell_signal
-
-    contract_type = "MULTDOWN" if sell_signal else "MULTUP"
+    if is_crash:
+        if not ema_cross.get("bullish_cross", False):
+            return
+        contract_type = "MULTUP"
+    else:
+        if not ema_cross.get("bearish_cross", False):
+            return
+        contract_type = "MULTDOWN"
 
     now = time.time()
     if now - _trade_cooldown.get(symbol, 0) < TRADE_COOLDOWN_SECS:
         return
 
     _trade_cooldown[symbol] = now
-    result = await _place_multiplier_trade(symbol, contract_type)
+    result    = await _place_multiplier_trade(symbol, contract_type)
+    direction = "BUY" if contract_type == "MULTUP" else "SELL"
+    hv_val    = hv.get("value", 0.0)
 
-    direction = "SELL" if contract_type == "MULTDOWN" else "BUY"
     entry = {
-        "timestamp":      datetime.utcnow().isoformat(),
-        "symbol":         symbol,
-        "direction":      direction,
-        "contract_type":  contract_type,
-        "trend":          sym.get("trend", ""),
-        "tsi":            round(tsi_val, 4),
-        "supertrend":     round(st_val,  4),
-        "supertrend_dir": supertrend.get("direction", 0),
-        "contract_id":    result.get("contract_id"),
-        "ok":             result.get("ok", False),
-        "error":          result.get("error"),
+        "timestamp":    datetime.utcnow().isoformat(),
+        "symbol":       symbol,
+        "direction":    direction,
+        "contract_type": contract_type,
+        "trend":        sym.get("trend", ""),
+        "hv":           round(hv_val, 2),
+        "ema_cross":    "bullish" if is_crash else "bearish",
+        "contract_id":  result.get("contract_id"),
+        "ok":           result.get("ok", False),
+        "error":        result.get("error"),
     }
     _trade_log.insert(0, entry)
     if len(_trade_log) > 50:
         _trade_log = _trade_log[:50]
 
-    st_dir_str = "UP" if supertrend.get("direction") == 1 else "DN"
-    status     = f"✅ {result.get('contract_id')}" if result.get("ok") else f"❌ {result.get('error')}"
-    print(f"[TRADE] {symbol} {direction} | TSI {tsi_val:+.3f} | ST {st_val:.4f}({st_dir_str}) | {status}")
+    cross_arrow = "↑" if is_crash else "↓"
+    status      = f"✅ {result.get('contract_id')}" if result.get("ok") else f"❌ {result.get('error')}"
+    print(f"[TRADE] {symbol} {direction} | HV {hv_val:.1f}% | EMA50/200 cross {cross_arrow} | {status}")
 
 
 # ──────────────────────────────────────────────────
@@ -668,7 +612,7 @@ if _FRONTEND.exists():
 @app.on_event("startup")
 async def start_background_scanner():
     async def _loop():
-        print(f"[SCANNER] Background scanner started — EMA({EMA_FAST},{EMA_SLOW}) + TSI({TSI_PERIOD}) + Supertrend({SUPERTREND_PERIOD},{SUPERTREND_FACTOR})")
+        print(f"[SCANNER] Background scanner started — EMA({EMA_FAST},{EMA_SLOW}) + HV({HV_PERIOD}) threshold={HV_THRESHOLD} · CRASH=BUY · BOOM=SELL")
         while True:
             tick_start = time.time()
             try:
@@ -678,7 +622,7 @@ async def start_background_scanner():
                 _analysis_cache_time = time.time()
                 pb      = data.get("pullback_count", 0)
                 elapsed = time.time() - tick_start
-                print(f"[SCANNER] Scan complete — {len(data.get('symbols', []))} symbols | {pb} pullback(s) | {elapsed:.1f}s")
+                print(f"[SCANNER] Scan complete — {len(data.get('symbols', []))} symbols | {pb} pullback(s) | {elapsed:.1f}s  [EMA50/200 + HV({HV_PERIOD})]")
             except Exception as e:
                 print(f"[SCANNER] Error during scan: {e}")
             elapsed = time.time() - tick_start
