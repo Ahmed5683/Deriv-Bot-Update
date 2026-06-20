@@ -47,17 +47,22 @@ EMA_FAST            = 50     # EMA 50  (orange)
 EMA_SLOW            = 200    # EMA 200 (purple)
 
 # ── Historical Volatility settings ───────────────────────────
-HV_PERIOD           = 76     # look-back window for HV
-HV_THRESHOLD        = 0.5    # only trade when HV < this value (Deriv scale: 0–1)
+HV_PERIOD           = 76     # ATR look-back window
+# For 24/7 1-minute synthetic indices: 365 × 24 × 60 = 525,600 bars/year
+# HV = (ATR / Price) × √525600  → same formula as daily but with minute-scale N
+HV_ANNUALIZE        = math.sqrt(365 * 24 * 60)   # ≈ 725.0
+HV_THRESHOLD        = 0.5    # block trading when HV ≥ 0.5 (high volatility)
+
+# ── DPO + Aroon strategy settings ────────────────────────────
+DPO_PERIOD          = 250    # Detrended Price Oscillator period
+AROON_PERIOD        = 200    # Aroon Up/Down period
 
 CACHE_TTL           = 60
 TRADE_COOLDOWN_SECS = 300
 
-# Need enough candles for EMA200 warmup + analysis headroom
+# Need enough candles for DPO(250) + shift(126) = 376 bars, rounded up
 ANALYSIS_CANDLES    = 500
 CHART_CANDLES       = 700
-# Daily bars for HV: ATR(76) needs 77 daily bars to compute True Ranges
-HV_CANDLES          = 100   # daily granularity — gives ATR on day-level price swings
 
 _analysis_cache:      Optional[Dict] = None
 _analysis_cache_time: float = 0
@@ -107,16 +112,6 @@ async def fetch_candles_ws(symbol: str, count: int, granularity: int = 60) -> Li
             raise RuntimeError(f"fetch failed after 2 attempts: {e2}") from e2
 
 
-async def fetch_daily_candles_ws(symbol: str) -> List[Dict]:
-    """Fetch daily (86400-second) candles for ATR-based HV calculation.
-
-    The ATR-based HV formula  HV = (ATR / Price) × √252  is designed for
-    DAILY bars (252 trading days/year).  Using 1-minute OHLC would give
-    ATR/Price ≈ 0.019% per bar → HV ≈ 0.003 — far too small.
-    Daily bars capture the full intraday crash/boom swings → ATR/Price ≈ 1–3%
-    → HV in the expected 0.3–0.9 range matching Deriv's indicator display.
-    """
-    return await fetch_candles_ws(symbol, HV_CANDLES, granularity=86400)
 
 
 # ──────────────────────────────────────────────────
@@ -241,26 +236,21 @@ def detect_ema_state(price: float, trend: str, ema50: float, ema200: float) -> D
 # ──────────────────────────────────────────────────
 
 def calc_hv(candles: List[Dict], period: int = HV_PERIOD) -> Dict:
-    """Historical Volatility — ATR-based formula matching Deriv's HV indicator.
+    """Historical Volatility on 1-minute candles — ATR-based, properly annualised.
 
-    HV = (ATR_period / Price) × √252
-
-    where ATR (Average True Range) captures the actual High/Low swings
-    including crash/boom spikes, not just close-to-close moves.
+    Same formula as daily HV but N = minutes per year for a 24/7 market:
+        N   = 365 × 24 × 60 = 525,600
+        √N  ≈ 725  (HV_ANNUALIZE constant)
+        HV  = (ATR_period / Price) × √N
 
     True Range = max(High − Low,  |High − PrevClose|,  |Low − PrevClose|)
-    ATR        = mean(TR over last `period` bars)
-    HV         = ATR / CurrentPrice × √252   → result in Deriv's 0–1 scale
-
-    Example: ATR=$2, Price=$100  →  (2/100) × 15.87 = 0.317  (31.7% annual vol)
-    Threshold 0.5 = 50% annualised volatility — only trade below this.
+    The |High/Low − PrevClose| terms capture between-bar crash/boom gaps.
+    ATR = simple mean of TR over `period` bars.
+    Threshold 0.5 → block trading when annualised vol ≥ 50%.
     """
     if len(candles) < period + 1:
         return {"value": 0.0, "below_threshold": False, "values": []}
 
-    sqrt252 = math.sqrt(252)
-
-    # Build True Range series (needs prev close, so starts at index 1)
     true_ranges: List[float] = []
     for i in range(1, len(candles)):
         high       = float(candles[i]["high"])
@@ -269,17 +259,12 @@ def calc_hv(candles: List[Dict], period: int = HV_PERIOD) -> Dict:
         tr = max(high - low, abs(high - prev_close), abs(low - prev_close))
         true_ranges.append(tr)
 
-    # Rolling ATR → HV for each window
     values: List[float] = []
     for end in range(period, len(true_ranges) + 1):
-        window     = true_ranges[end - period : end]
-        atr        = sum(window) / period
-        # Use the closing price at the end of this window as reference price
-        close      = float(candles[end]["close"])   # candles[end] aligns with true_ranges[end-1]
-        if close > 0:
-            hv = round((atr / close) * sqrt252, 4)
-        else:
-            hv = 0.0
+        window = true_ranges[end - period : end]
+        atr    = sum(window) / period
+        close  = float(candles[end]["close"])
+        hv     = round((atr / close) * HV_ANNUALIZE, 4) if close > 0 else 0.0
         values.append(hv)
 
     current = values[-1] if values else 0.0
@@ -290,18 +275,87 @@ def calc_hv(candles: List[Dict], period: int = HV_PERIOD) -> Dict:
     }
 
 
+def calc_dpo(closes: List[float], period: int = DPO_PERIOD) -> Dict:
+    """Detrended Price Oscillator — identical to the user's reference implementation.
+
+    shift = period // 2 + 1  (= 126 for period=250)
+    DPO[i] = close[i] - SMA(close[i-shift-period+1 : i-shift+1])
+
+    Cross UP  (−→+): buy signal for BOOM symbols.
+    Cross DOWN (+→−): sell signal for CRASH symbols.
+    """
+    shift  = period // 2 + 1
+    needed = period + shift      # 376 bars for DPO(250)
+
+    if len(closes) < needed + 1:
+        return {"value": None, "cross_up": False, "cross_down": False, "values": []}
+
+    dpo_vals: List[float] = []
+    for i in range(needed - 1, len(closes)):
+        sma_end   = i - shift + 1
+        sma_start = sma_end - period
+        if sma_start < 0:
+            continue
+        sma = sum(closes[sma_start:sma_end]) / period
+        dpo_vals.append(closes[i] - sma)
+
+    if not dpo_vals:
+        return {"value": None, "cross_up": False, "cross_down": False, "values": []}
+
+    current  = dpo_vals[-1]
+    previous = dpo_vals[-2] if len(dpo_vals) >= 2 else None
+
+    cross_up   = previous is not None and previous < 0 and current > 0
+    cross_down = previous is not None and previous > 0 and current < 0
+
+    return {
+        "value":      round(current, 4),
+        "cross_up":   cross_up,
+        "cross_down": cross_down,
+        "values":     [round(v, 4) for v in dpo_vals[-100:]],
+    }
+
+
+def calc_aroon(candles: List[Dict], period: int = AROON_PERIOD) -> Dict:
+    """Aroon Up/Down — identical to the user's reference implementation.
+
+    Window = the `period` bars immediately before the current bar.
+    Aroon Up   = ((period − days_since_highest_high) / period) × 100
+    Aroon Down = ((period − days_since_lowest_low)  / period) × 100
+    """
+    if len(candles) < period + 1:
+        return {"up": None, "down": None, "up_gt_down": False, "down_gt_up": False}
+
+    # candles[-period-1:-1] gives exactly `period` bars before the last bar
+    window = candles[-period - 1:-1]
+    highs  = [float(c["high"]) for c in window]
+    lows   = [float(c["low"])  for c in window]
+
+    high_idx = highs.index(max(highs))
+    low_idx  = lows.index(min(lows))
+
+    days_since_high = period - high_idx - 1
+    days_since_low  = period - low_idx  - 1
+
+    aroon_up   = round(((period - days_since_high) / period) * 100, 1)
+    aroon_down = round(((period - days_since_low)  / period) * 100, 1)
+
+    return {
+        "up":         aroon_up,
+        "down":       aroon_down,
+        "up_gt_down": aroon_up > aroon_down,
+        "down_gt_up": aroon_down > aroon_up,
+    }
+
+
 # ──────────────────────────────────────────────────
 # Analysis
 # ──────────────────────────────────────────────────
 
 async def analyze_symbol(symbol: str, config: Dict) -> Optional[Dict]:
     try:
-        # Fetch 1-minute candles for EMA signals, and daily candles for HV
-        candles, daily_candles = await asyncio.gather(
-            fetch_candles_ws(symbol, ANALYSIS_CANDLES),
-            fetch_daily_candles_ws(symbol),
-        )
-        if len(candles) < EMA_SLOW + 10:
+        candles = await fetch_candles_ws(symbol, ANALYSIS_CANDLES)
+        if len(candles) < max(EMA_SLOW, DPO_PERIOD + DPO_PERIOD // 2 + 1) + 10:
             return None
 
         highs  = [float(c["high"])  for c in candles]
@@ -309,13 +363,14 @@ async def analyze_symbol(symbol: str, config: Dict) -> Optional[Dict]:
         closes = [float(c["close"]) for c in candles]
         price  = closes[-1]
 
-        ema_data = get_ema_trend(closes)
-        trend    = ema_data["trend"]
-        ema50    = ema_data["ema50"]
-        ema200   = ema_data["ema200"]
+        ema_data   = get_ema_trend(closes)
+        trend      = ema_data["trend"]
+        ema50      = ema_data["ema50"]
+        ema200     = ema_data["ema200"]
 
-        # HV uses daily candles — ATR on daily bars with √252 gives correct 0–1 scale
-        hv         = calc_hv(daily_candles, HV_PERIOD)
+        hv         = calc_hv(candles, HV_PERIOD)
+        dpo        = calc_dpo(closes, DPO_PERIOD)
+        aroon      = calc_aroon(candles, AROON_PERIOD)
         state_info = detect_ema_state(price, trend, ema50 or 0, ema200 or 0)
 
         volatility = round(
@@ -337,6 +392,8 @@ async def analyze_symbol(symbol: str, config: Dict) -> Optional[Dict]:
             "choch_level":   state_info.get("choch_level"),
             "description":   state_info["description"],
             "hv":            hv,
+            "dpo":           dpo,
+            "aroon":         aroon,
             "ema_cross": {
                 "bullish_cross": ema_data["bullish_cross"],
                 "bearish_cross": ema_data["bearish_cross"],
@@ -391,11 +448,7 @@ async def run_full_analysis() -> Dict:
 
 
 async def build_chart_data(symbol: str) -> Dict:
-    # Fetch 1-minute candles (chart/EMA) and daily candles (HV) in parallel
-    candles, daily_candles = await asyncio.gather(
-        fetch_candles_ws(symbol, CHART_CANDLES),
-        fetch_daily_candles_ws(symbol),
-    )
+    candles = await fetch_candles_ws(symbol, CHART_CANDLES)
 
     closes = [float(c["close"]) for c in candles]
 
@@ -407,8 +460,9 @@ async def build_chart_data(symbol: str) -> Dict:
     ema50_vals  = [round(v, 4) for v in ema_data["ema50_vals"]]
     ema200_vals = [round(v, 4) for v in ema_data["ema200_vals"]]
 
-    # HV uses daily candles — daily ATR + √252 → correct 0–1 scale
-    hv = calc_hv(daily_candles, HV_PERIOD)
+    hv    = calc_hv(candles, HV_PERIOD)
+    dpo   = calc_dpo(closes, DPO_PERIOD)
+    aroon = calc_aroon(candles, AROON_PERIOD)
 
     candle_data = [
         {"time": c["epoch"], "open": float(c["open"]), "high": float(c["high"]),
@@ -424,6 +478,8 @@ async def build_chart_data(symbol: str) -> Dict:
         "ema50":         ema50,
         "ema200":        ema200,
         "hv":            hv,
+        "dpo":           dpo,
+        "aroon":         aroon,
         "ema_cross": {
             "bullish_cross": ema_data["bullish_cross"],
             "bearish_cross": ema_data["bearish_cross"],
@@ -438,91 +494,116 @@ async def build_chart_data(symbol: str) -> Dict:
 # ──────────────────────────────────────────────────
 
 async def _place_multiplier_trade(symbol: str, contract_type: str) -> Dict:
-    """Place MULTUP or MULTDOWN via Deriv WebSocket API."""
+    """Place MULTUP or MULTDOWN via Deriv WebSocket API with retry on WS errors."""
     if not TOKEN or not APP_ID:
         return {"ok": False,
-                "error": "DERIV_APP_ID and DERIV_TOKEN not configured — set them as secrets to enable auto-trading",
+                "error": "DERIV_APP_ID and DERIV_TOKEN not configured",
                 "contract_type": contract_type, "symbol": symbol}
 
     multiplier = SYMBOL_CONFIG[symbol]["multiplier"]
     trade_ws   = f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}"
+    last_error = "unknown"
 
-    try:
-        async with websockets.connect(trade_ws, open_timeout=15) as ws:
-            auth_resp = await ws_send_recv(ws, {"authorize": TOKEN}, timeout=15.0)
-            auth      = auth_resp.get("authorize", {})
+    for attempt in range(3):
+        try:
+            async with websockets.connect(
+                trade_ws,
+                open_timeout=20,
+                ping_interval=None,   # disable auto-ping so long requests don't get disconnected
+            ) as ws:
+                auth_resp = await ws_send_recv(ws, {"authorize": TOKEN}, timeout=20.0)
+                auth      = auth_resp.get("authorize", {})
 
-            if TRADE_ON_DEMO_ONLY and auth.get("is_virtual") != 1:
-                return {"ok": False,
-                        "error": "Token is for a real-money account. Set TRADE_ON_DEMO_ONLY=false env var to allow real trading.",
-                        "contract_type": contract_type, "symbol": symbol}
+                if TRADE_ON_DEMO_ONLY and auth.get("is_virtual") != 1:
+                    return {"ok": False,
+                            "error": "Real-money account — set TRADE_ON_DEMO_ONLY=false to allow.",
+                            "contract_type": contract_type, "symbol": symbol}
 
-            prop_resp = await ws_send_recv(ws, {
-                "proposal":      1,
-                "amount":        TRADE_STAKE,
-                "basis":         "stake",
-                "contract_type": contract_type,
-                "currency":      "USD",
-                "symbol":        symbol,
-                "multiplier":    multiplier,
-                "limit_order":   {"stop_loss": TRADE_STOP_LOSS,
-                                  "take_profit": TRADE_TAKE_PROFIT},
-            }, timeout=15.0)
-            proposal    = prop_resp.get("proposal", {})
-            proposal_id = proposal.get("id")
-            ask_price   = proposal.get("ask_price")
+                prop_resp = await ws_send_recv(ws, {
+                    "proposal":      1,
+                    "amount":        TRADE_STAKE,
+                    "basis":         "stake",
+                    "contract_type": contract_type,
+                    "currency":      "USD",
+                    "symbol":        symbol,
+                    "multiplier":    multiplier,
+                    "limit_order":   {"stop_loss": TRADE_STOP_LOSS,
+                                     "take_profit": TRADE_TAKE_PROFIT},
+                }, timeout=20.0)
+                proposal    = prop_resp.get("proposal", {})
+                proposal_id = proposal.get("id")
+                ask_price   = proposal.get("ask_price")
 
-            if not proposal_id:
-                return {"ok": False, "error": "No proposal ID returned",
-                        "contract_type": contract_type, "symbol": symbol}
+                if not proposal_id:
+                    return {"ok": False, "error": "No proposal ID from Deriv",
+                            "contract_type": contract_type, "symbol": symbol}
 
-            buy_resp = await ws_send_recv(ws, {"buy": proposal_id, "price": ask_price}, timeout=15.0)
-            buy      = buy_resp.get("buy", {})
+                buy_resp = await ws_send_recv(ws, {"buy": proposal_id, "price": ask_price}, timeout=20.0)
+                buy      = buy_resp.get("buy", {})
 
-            return {
-                "ok":            True,
-                "contract_id":   buy.get("contract_id"),
-                "contract_type": contract_type,
-                "symbol":        symbol,
-                "multiplier":    multiplier,
-                "ask_price":     ask_price,
-                "balance_after": buy.get("balance_after"),
-            }
-    except RuntimeError as e:
-        return {"ok": False, "error": str(e), "contract_type": contract_type, "symbol": symbol}
-    except Exception as e:
-        return {"ok": False, "error": str(e), "contract_type": contract_type, "symbol": symbol}
+                return {
+                    "ok":            True,
+                    "contract_id":   buy.get("contract_id"),
+                    "contract_type": contract_type,
+                    "symbol":        symbol,
+                    "multiplier":    multiplier,
+                    "ask_price":     ask_price,
+                    "balance_after": buy.get("balance_after"),
+                }
+
+        except (websockets.exceptions.ConnectionClosed,
+                websockets.exceptions.WebSocketException) as e:
+            last_error = f"WS error (attempt {attempt+1}/3): {e}"
+            print(f"[TRADE WS]  {symbol} {last_error}")
+            if attempt < 2:
+                await asyncio.sleep(2 ** attempt)   # back-off: 1s, 2s
+        except asyncio.TimeoutError:
+            last_error = f"Timeout (attempt {attempt+1}/3)"
+            print(f"[TRADE WS]  {symbol} {last_error}")
+            if attempt < 2:
+                await asyncio.sleep(2 ** attempt)
+        except RuntimeError as e:
+            return {"ok": False, "error": str(e), "contract_type": contract_type, "symbol": symbol}
+        except Exception as e:
+            return {"ok": False, "error": str(e), "contract_type": contract_type, "symbol": symbol}
+
+    return {"ok": False, "error": last_error, "contract_type": contract_type, "symbol": symbol}
 
 
 async def _trigger_trade_if_confirmed(sym: Dict) -> None:
-    """Entry signals — symbol-type aware:
-      CRASH symbols → BUY (MULTUP):   EMA50 crossed above EMA200 + HV < 50
-      BOOM  symbols → SELL (MULTDOWN): EMA50 crossed below EMA200 + HV < 50
+    """DPO + Aroon strategy:
+      BOOM  symbols → BUY  (MULTUP):   DPO crosses above 0  AND  Aroon Up > Aroon Down
+      CRASH symbols → SELL (MULTDOWN): DPO crosses below 0  AND  Aroon Down > Aroon Up
+    HV filter: skip if annualised vol ≥ 0.5 (high-volatility regime).
     """
     global _trade_log, _trade_cooldown
 
     symbol   = sym["symbol"]
-    is_crash = symbol.startswith("CRASH")
     is_boom  = symbol.startswith("BOOM")
-
-    if not is_crash and not is_boom:
+    is_crash = symbol.startswith("CRASH")
+    if not is_boom and not is_crash:
         return
 
-    hv        = sym.get("hv")        or {}
-    ema_cross = sym.get("ema_cross") or {}
+    hv    = sym.get("hv")    or {}
+    dpo   = sym.get("dpo")   or {}
+    aroon = sym.get("aroon") or {}
 
-    # HV filter — only trade in low-volatility conditions
-    if not hv.get("below_threshold", False):
+    # HV gate — skip high-volatility periods
+    if not hv.get("below_threshold", True):
         return
 
-    if is_crash:
-        if not ema_cross.get("bullish_cross", False):
+    if is_boom:
+        # Buy signal: DPO crosses from − to + AND Aroon Up dominant
+        if not (dpo.get("cross_up") and aroon.get("up_gt_down")):
             return
         contract_type = "MULTUP"
+        signal_label  = "DPO↑ Aroon Up>"
     else:
-        if not ema_cross.get("bearish_cross", False):
+        # Sell signal: DPO crosses from + to − AND Aroon Down dominant
+        if not (dpo.get("cross_down") and aroon.get("down_gt_up")):
             return
         contract_type = "MULTDOWN"
+        signal_label  = "DPO↓ Aroon Dn>"
 
     now = time.time()
     if now - _trade_cooldown.get(symbol, 0) < TRADE_COOLDOWN_SECS:
@@ -532,26 +613,29 @@ async def _trigger_trade_if_confirmed(sym: Dict) -> None:
     result    = await _place_multiplier_trade(symbol, contract_type)
     direction = "BUY" if contract_type == "MULTUP" else "SELL"
     hv_val    = hv.get("value", 0.0)
+    dpo_val   = dpo.get("value", 0.0)
 
     entry = {
-        "timestamp":    datetime.utcnow().isoformat(),
-        "symbol":       symbol,
-        "direction":    direction,
+        "timestamp":     datetime.utcnow().isoformat(),
+        "symbol":        symbol,
+        "direction":     direction,
         "contract_type": contract_type,
-        "trend":        sym.get("trend", ""),
-        "hv":           round(hv_val, 2),
-        "ema_cross":    "bullish" if is_crash else "bearish",
-        "contract_id":  result.get("contract_id"),
-        "ok":           result.get("ok", False),
-        "error":        result.get("error"),
+        "strategy":      "DPO+Aroon",
+        "signal":        signal_label,
+        "hv":            round(hv_val, 4),
+        "dpo":           round(dpo_val, 4) if dpo_val else None,
+        "aroon_up":      aroon.get("up"),
+        "aroon_down":    aroon.get("down"),
+        "contract_id":   result.get("contract_id"),
+        "ok":            result.get("ok", False),
+        "error":         result.get("error"),
     }
     _trade_log.insert(0, entry)
     if len(_trade_log) > 50:
         _trade_log = _trade_log[:50]
 
-    cross_arrow = "↑" if is_crash else "↓"
-    status      = f"✅ {result.get('contract_id')}" if result.get("ok") else f"❌ {result.get('error')}"
-    print(f"[TRADE] {symbol} {direction} | HV {hv_val:.1f}% | EMA50/200 cross {cross_arrow} | {status}")
+    status = f"✅ {result.get('contract_id')}" if result.get("ok") else f"❌ {result.get('error')}"
+    print(f"[TRADE] {symbol} {direction} | {signal_label} | HV={hv_val:.3f} DPO={dpo_val} | {status}")
 
 
 # ──────────────────────────────────────────────────
@@ -656,7 +740,7 @@ if _FRONTEND.exists():
 @app.on_event("startup")
 async def start_background_scanner():
     async def _loop():
-        print(f"[SCANNER] Background scanner started — EMA({EMA_FAST},{EMA_SLOW}) + HV({HV_PERIOD}) threshold={HV_THRESHOLD} · CRASH=BUY · BOOM=SELL")
+        print(f"[SCANNER] Started — Strategy: DPO({DPO_PERIOD})+Aroon({AROON_PERIOD}) | HV({HV_PERIOD}) threshold={HV_THRESHOLD} | BOOM=BUY · CRASH=SELL")
         while True:
             tick_start = time.time()
             try:
@@ -666,7 +750,7 @@ async def start_background_scanner():
                 _analysis_cache_time = time.time()
                 pb      = data.get("pullback_count", 0)
                 elapsed = time.time() - tick_start
-                print(f"[SCANNER] Scan complete — {len(data.get('symbols', []))} symbols | {pb} pullback(s) | {elapsed:.1f}s  [EMA50/200 + HV({HV_PERIOD})]")
+                print(f"[SCANNER] Scan complete — {len(data.get('symbols', []))} symbols | {pb} pullback(s) | {elapsed:.1f}s  [DPO+Aroon+HV]")
             except Exception as e:
                 print(f"[SCANNER] Error during scan: {e}")
             elapsed = time.time() - tick_start

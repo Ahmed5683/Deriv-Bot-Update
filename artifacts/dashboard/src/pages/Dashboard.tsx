@@ -134,7 +134,7 @@ export default function Dashboard() {
             DERIV MARKET SCANNER
           </h1>
           <p className="text-xs text-muted-foreground font-mono mt-0.5">
-            EMA50(orange) · EMA200(purple) · HV(76) · CRASH=BUY · BOOM=SELL · signal fires on EMA cross + HV&lt;0.5
+            DPO(250) + Aroon(200) · HV(76) · BOOM=BUY · CRASH=SELL · signal fires on DPO zero-cross + Aroon confirmation + HV&lt;0.5
             {tradingConfig
               ? tradingConfig.trading_enabled
                 ? <span className="text-green-400"> · Auto-trading ON{tradingConfig.trade_on_demo_only ? " (demo)" : " (LIVE)"} · ${tradingConfig.stake} SL${tradingConfig.stop_loss} TP${tradingConfig.take_profit}</span>
@@ -202,18 +202,22 @@ export default function Dashboard() {
                     <th className="text-right px-4 py-3">EMA50</th>
                     <th className="text-right px-4 py-3">EMA200</th>
                     <th className="text-center px-4 py-3">HV(76)</th>
-                    <th className="text-center px-4 py-3">Cross</th>
+                    <th className="text-right px-4 py-3">DPO(250)</th>
+                    <th className="text-center px-4 py-3">Aroon U/D</th>
                   </tr>
                 </thead>
                 <tbody>
                   {symbols.map((sym: SymbolAnalysis) => {
-                    const hv       = (sym as any).hv       as { value: number; below_threshold: boolean; values: number[] } | undefined;
-                    const emaCross = (sym as any).ema_cross as { bullish_cross: boolean; bearish_cross: boolean } | undefined;
+                    const hv       = (sym as any).hv    as { value: number; below_threshold: boolean } | undefined;
+                    const dpo      = (sym as any).dpo   as { value: number | null; cross_up: boolean; cross_down: boolean } | undefined;
+                    const aroon    = (sym as any).aroon as { up: number | null; down: number | null; up_gt_down: boolean; down_gt_up: boolean } | undefined;
                     const ema50    = (sym as any).ema50  as number | null | undefined;
                     const ema200   = (sym as any).ema200 as number | null | undefined;
                     const { label: hvLbl, color: hvClr } = hvDisplay(hv);
-                    const crossLabel = emaCross?.bullish_cross ? "↑ BULL ×" : emaCross?.bearish_cross ? "↓ BEAR ×" : "—";
-                    const crossColor = emaCross?.bullish_cross ? "text-green-400" : emaCross?.bearish_cross ? "text-red-400" : "text-muted-foreground/40";
+                    const dpoVal   = dpo?.value ?? null;
+                    const dpoColor = dpo?.cross_up ? "text-green-400" : dpo?.cross_down ? "text-red-400" : dpoVal != null && dpoVal > 0 ? "text-green-400/60" : "text-red-400/60";
+                    const aroonLabel = aroon ? `${aroon.up?.toFixed(0) ?? "—"} / ${aroon.down?.toFixed(0) ?? "—"}` : "—";
+                    const aroonColor = aroon?.up_gt_down ? "text-green-400" : aroon?.down_gt_up ? "text-red-400" : "text-muted-foreground";
                     return (
                       <tr
                         key={sym.symbol}
@@ -249,8 +253,13 @@ export default function Dashboard() {
                         <td className={`px-4 py-3 text-center text-xs font-bold tabular-nums ${hvClr}`}>
                           {hvLbl}
                         </td>
-                        <td className={`px-4 py-3 text-center text-xs font-bold ${crossColor}`}>
-                          {crossLabel}
+                        <td className={`px-4 py-3 text-right text-xs font-bold tabular-nums ${dpoColor}`}>
+                          {dpoVal != null ? dpoVal.toFixed(2) : "—"}
+                          {dpo?.cross_up && <span className="ml-1 text-green-400 text-[10px]">↑×0</span>}
+                          {dpo?.cross_down && <span className="ml-1 text-red-400 text-[10px]">↓×0</span>}
+                        </td>
+                        <td className={`px-4 py-3 text-center text-xs font-mono tabular-nums ${aroonColor}`}>
+                          {aroonLabel}
                         </td>
                       </tr>
                     );
@@ -265,23 +274,25 @@ export default function Dashboard() {
         {!isLoading && symbols.length > 0 && (
           <div className="rounded-lg border border-border/50 bg-card/20 p-4">
             <div className="text-xs font-mono text-foreground/60 font-semibold mb-3 uppercase tracking-widest">
-              ⚡ Signal Scanner — CRASH=BUY · BOOM=SELL · EMA50/200 cross + HV&lt;50
+              ⚡ Signal Scanner — BOOM=BUY · CRASH=SELL · DPO zero-cross + Aroon + HV&lt;0.5
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               {symbols.map(s => {
-                const hv        = (s as any).hv       as { value: number; below_threshold: boolean } | undefined;
-                const emaCross  = (s as any).ema_cross as { bullish_cross: boolean; bearish_cross: boolean } | undefined;
-                const isCrash   = s.symbol.startsWith("CRASH");
-                const hvOk      = hv?.below_threshold ?? false;
-                const crossOk   = isCrash
-                  ? (emaCross?.bullish_cross ?? false)
-                  : (emaCross?.bearish_cross ?? false);
-                const direction = isCrash ? "BUY" : "SELL";
-                const ready      = hvOk && crossOk;
+                const hv       = (s as any).hv    as { value: number; below_threshold: boolean } | undefined;
+                const dpo      = (s as any).dpo   as { value: number | null; cross_up: boolean; cross_down: boolean } | undefined;
+                const aroon    = (s as any).aroon as { up: number | null; down: number | null; up_gt_down: boolean; down_gt_up: boolean } | undefined;
+                const isBoom   = s.symbol.startsWith("BOOM");
+                const isCrash  = s.symbol.startsWith("CRASH");
+                const hvOk     = hv?.below_threshold ?? true;
+                const dpoOk    = isBoom ? (dpo?.cross_up ?? false) : (dpo?.cross_down ?? false);
+                const aroonOk  = isBoom ? (aroon?.up_gt_down ?? false) : (aroon?.down_gt_up ?? false);
+                const direction= isBoom ? "BUY" : "SELL";
+                const ready    = hvOk && dpoOk && aroonOk;
                 const inCooldown = (tradingStatus.cooldowns[s.symbol] ?? 0) > 0;
-
+                const sigColor = isBoom ? "text-green-400" : "text-red-400";
+                const sigBg    = isBoom ? "bg-green-500/15 text-green-400" : "bg-red-500/15 text-red-400";
                 const glowClass = ready
-                  ? isCrash
+                  ? isBoom
                     ? "border-green-500/50 shadow-[0_0_12px_rgba(34,197,94,0.15)]"
                     : "border-red-500/50 shadow-[0_0_12px_rgba(239,68,68,0.15)]"
                   : "border-border/30 hover:border-border/60";
@@ -294,13 +305,13 @@ export default function Dashboard() {
                   >
                     <div className="flex justify-between items-center mb-2">
                       <span className="font-mono font-bold text-foreground text-sm">{s.symbol}</span>
-                      <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${isCrash ? "bg-green-500/15 text-green-400" : "bg-red-500/15 text-red-400"}`}>
+                      <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${sigBg}`}>
                         {direction}
                       </span>
                     </div>
 
                     {ready && !inCooldown && (
-                      <div className={`text-xs font-bold animate-pulse mb-1.5 ${isCrash ? "text-green-400" : "text-red-400"}`}>
+                      <div className={`text-xs font-bold animate-pulse mb-1.5 ${sigColor}`}>
                         ⚡ {direction} SIGNAL READY
                       </div>
                     )}
@@ -309,14 +320,23 @@ export default function Dashboard() {
                     )}
 
                     <div className="space-y-0.5 mt-1">
-                      <div className={`text-xs font-mono flex items-center gap-1 ${hvOk ? (isCrash ? "text-green-400" : "text-red-400") : "text-muted-foreground/40"}`}>
-                        {hvOk ? "✓" : "✗"} HV(76) &lt; 0.5
-                        <span className={`ml-auto text-[10px] ${hvOk ? "text-green-400" : "text-amber-400"}`}>
+                      <div className={`text-xs font-mono flex items-center gap-1 ${hvOk ? sigColor : "text-muted-foreground/40"}`}>
+                        {hvOk ? "✓" : "✗"} HV &lt; 0.5
+                        <span className="ml-auto text-[10px] text-muted-foreground">
                           {hv ? hv.value.toFixed(3) : "—"}
                         </span>
                       </div>
-                      <div className={`text-xs font-mono flex items-center gap-1 ${crossOk ? (isCrash ? "text-green-400" : "text-red-400") : "text-muted-foreground/40"}`}>
-                        {crossOk ? "✓" : "✗"} EMA50 {isCrash ? "↑ above" : "↓ below"} EMA200
+                      <div className={`text-xs font-mono flex items-center gap-1 ${dpoOk ? sigColor : "text-muted-foreground/40"}`}>
+                        {dpoOk ? "✓" : "✗"} DPO {isBoom ? "↑ cross 0" : "↓ cross 0"}
+                        <span className="ml-auto text-[10px] text-muted-foreground">
+                          {dpo?.value != null ? dpo.value.toFixed(1) : "—"}
+                        </span>
+                      </div>
+                      <div className={`text-xs font-mono flex items-center gap-1 ${aroonOk ? sigColor : "text-muted-foreground/40"}`}>
+                        {aroonOk ? "✓" : "✗"} Aroon {isBoom ? "Up>" : "Dn>"}
+                        <span className="ml-auto text-[10px] text-muted-foreground">
+                          {aroon ? `${aroon.up?.toFixed(0)}/${aroon.down?.toFixed(0)}` : "—"}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -340,14 +360,15 @@ export default function Dashboard() {
                     <th className="text-left px-4 py-2">Time</th>
                     <th className="text-left px-4 py-2">Symbol</th>
                     <th className="text-center px-4 py-2">Direction</th>
-                    <th className="text-right px-4 py-2">HV(76)</th>
-                    <th className="text-center px-4 py-2">EMA Cross</th>
+                    <th className="text-center px-4 py-2">Signal</th>
+                    <th className="text-right px-4 py-2">HV</th>
+                    <th className="text-right px-4 py-2">DPO</th>
                     <th className="text-left px-4 py-2">Contract ID</th>
                     <th className="text-center px-4 py-2">Status</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {tradingStatus.trades.map((t, i) => (
+                  {tradingStatus.trades.map((t: any, i: number) => (
                     <tr key={i} className="border-b border-border/40 hover:bg-muted/20">
                       <td className="px-4 py-2 text-muted-foreground">
                         {new Date(t.timestamp + "Z").toLocaleTimeString()}
@@ -362,13 +383,14 @@ export default function Dashboard() {
                           {t.direction}
                         </span>
                       </td>
-                      <td className="px-4 py-2 text-right tabular-nums text-cyan-400">
-                        {t.hv !== null ? `${t.hv}%` : "—"}
+                      <td className="px-4 py-2 text-center text-xs text-cyan-400/80 font-mono">
+                        {t.signal ?? "—"}
                       </td>
-                      <td className="px-4 py-2 text-center">
-                        <span className={t.ema_cross === "bullish" ? "text-green-400" : t.ema_cross === "bearish" ? "text-red-400" : "text-muted-foreground"}>
-                          {t.ema_cross === "bullish" ? "↑ EMA50 >" : t.ema_cross === "bearish" ? "↓ EMA50 <" : "—"}
-                        </span>
+                      <td className="px-4 py-2 text-right tabular-nums text-cyan-400">
+                        {t.hv != null ? t.hv.toFixed(3) : "—"}
+                      </td>
+                      <td className="px-4 py-2 text-right tabular-nums text-muted-foreground">
+                        {t.dpo != null ? t.dpo.toFixed(2) : "—"}
                       </td>
                       <td className="px-4 py-2 text-muted-foreground">
                         {t.contract_id ?? (t.error ? <span className="text-red-400/80">{t.error.slice(0, 30)}</span> : "—")}
@@ -387,11 +409,10 @@ export default function Dashboard() {
         )}
 
         <div className="text-xs font-mono text-muted-foreground border-t border-border pt-4">
-          EMA50 (orange) / EMA200 (purple) · UPTREND: price &gt; EMA50 &gt; EMA200 · DOWNTREND: price &lt; EMA50 &lt; EMA200 ·
-          PULLBACK: In trend but price crossed back over EMA50 ·
-          HV(76) = Historical Volatility, period 76 bars (Deriv scale 0–1) · Filter: only trade when HV &lt; 0.5 ·
-          CRASH: BUY when EMA50 crosses above EMA200 + HV &lt; 0.5 ·
-          BOOM: SELL when EMA50 crosses below EMA200 + HV &lt; 0.5 · SL $0.50 · TP $2.00
+          Strategy: DPO(250) + Aroon(200) · HV(76) filter (ATR-based, 24/7 annualised √525600) ·
+          BOOM=BUY: DPO crosses above 0 + Aroon Up &gt; Down + HV &lt; 0.5 ·
+          CRASH=SELL: DPO crosses below 0 + Aroon Down &gt; Up + HV &lt; 0.5 ·
+          SL $0.50 · TP $2.00 · Cooldown 5 min per symbol
         </div>
       </main>
     </div>
