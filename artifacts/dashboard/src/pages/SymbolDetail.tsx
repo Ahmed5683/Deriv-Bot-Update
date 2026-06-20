@@ -8,6 +8,17 @@ import { useParams, useLocation } from "wouter";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CandleChart } from "@/components/CandleChart";
 import type { SymbolAnalysis } from "@workspace/api-client-react";
+import {
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ReferenceLine,
+  ReferenceArea,
+  ResponsiveContainer,
+} from "recharts";
 
 const ALL_SYMBOLS = [
   "CRASH500","CRASH600","CRASH900","CRASH1000",
@@ -19,6 +30,19 @@ function StatPill({ label, value, color }: { label: string; value: string; color
     <div className="bg-[#111827] border border-[#1e293b] rounded px-3 py-1.5">
       <div className="text-[10px] text-[#6b7280] font-mono uppercase tracking-wide">{label}</div>
       <div className={`text-xs font-bold font-mono mt-0.5 ${color}`}>{value}</div>
+    </div>
+  );
+}
+
+function HvTooltip({ active, payload }: any) {
+  if (!active || !payload?.length) return null;
+  const val: number = payload[0].value;
+  const ok = val < 50;
+  return (
+    <div className="bg-[#111827] border border-[#1e293b] rounded px-2 py-1 text-[11px] font-mono">
+      <span className={ok ? "text-green-400" : "text-amber-400"}>
+        HV {val.toFixed(2)}%{ok ? " ✓" : " ✗"}
+      </span>
     </div>
   );
 }
@@ -67,8 +91,8 @@ export default function SymbolDetail() {
   const isCrash = symbol?.startsWith("CRASH") ?? false;
   const isBoom  = symbol?.startsWith("BOOM")  ?? false;
 
-  const hvColor   = displayHv?.below_threshold ? "text-green-400" : "text-amber-400";
-  const hvLabel   = displayHv?.below_threshold ? "LOW (trade OK)" : "HIGH (no trade)";
+  const hvColor = displayHv?.below_threshold ? "text-green-400" : "text-amber-400";
+  const hvLabel = displayHv?.below_threshold ? "LOW ✓ — tradeable" : "HIGH ✗ — no trade";
 
   const crossTag  = displayEmaCross?.bullish_cross
     ? " ▲ BULL ×"
@@ -99,6 +123,14 @@ export default function SymbolDetail() {
   const trendColor =
     trend === "UPTREND"   ? "text-green-400" :
     trend === "DOWNTREND" ? "text-red-400"   : "text-gray-400";
+
+  // Build HV chart data
+  const hvValues = displayHv?.values ?? [];
+  const hvChartData = hvValues.map((v, i) => ({ idx: i, hv: v }));
+  const hvMax = hvValues.length
+    ? Math.max(80, Math.ceil(Math.max(...hvValues) / 10) * 10)
+    : 100;
+  const hvLineColor = displayHv?.below_threshold ? "#22c55e" : "#f59e0b";
 
   return (
     <div className="min-h-screen bg-[#0d1117] text-foreground">
@@ -192,7 +224,7 @@ export default function SymbolDetail() {
           )}
           {displayHv && (
             <StatPill
-              label={`HV(${76})${crossTag}`}
+              label={`HV(76)${crossTag}`}
               value={`${displayHv.value.toFixed(2)}%  ${hvLabel}`}
               color={hvColor}
             />
@@ -216,11 +248,11 @@ export default function SymbolDetail() {
         </div>
       )}
 
-      {/* ── Canvas chart ──────────────────────────────────────── */}
-      <div className="px-5 pb-5">
+      {/* ── Candlestick chart ──────────────────────────────────── */}
+      <div className="px-5 pb-4">
         <div className="rounded-lg border border-[#1e293b] bg-[#0d1117] overflow-hidden">
           {chartLoading ? (
-            <Skeleton className="h-[660px] w-full rounded-lg" />
+            <Skeleton className="h-[520px] w-full rounded-lg" />
           ) : (
             <CandleChart
               candles={chart?.candles ?? []}
@@ -232,13 +264,129 @@ export default function SymbolDetail() {
         </div>
       </div>
 
+      {/* ── HV Chart ──────────────────────────────────────────── */}
+      <div className="px-5 pb-5">
+        <div className="rounded-lg border border-[#1e293b] bg-[#0d1117] overflow-hidden">
+          {/* Header */}
+          <div className="px-4 py-3 border-b border-[#1e293b] flex items-center justify-between">
+            <div>
+              <span className="text-sm font-mono font-semibold text-foreground">
+                Historical Volatility
+              </span>
+              <span className="text-[11px] font-mono text-[#6b7280] ml-2">
+                HV(76) · std(log-returns, 76 bars) × √76 × 100
+              </span>
+            </div>
+            {displayHv && (
+              <div className="flex items-center gap-3">
+                <span className="text-[11px] font-mono text-[#6b7280]">
+                  Current:
+                </span>
+                <span className={`text-sm font-bold font-mono tabular-nums ${hvColor}`}>
+                  {displayHv.value.toFixed(2)}%
+                </span>
+                <span className={`text-[11px] font-bold font-mono px-2 py-0.5 rounded border ${
+                  displayHv.below_threshold
+                    ? "text-green-400 border-green-500/30 bg-green-500/10"
+                    : "text-amber-400 border-amber-500/30 bg-amber-500/10"
+                }`}>
+                  {displayHv.below_threshold ? "LOW ✓ trade OK" : "HIGH ✗ no trade"}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* How HV works explainer */}
+          <div className="px-4 pt-3 pb-1 grid grid-cols-3 gap-3 text-[10px] font-mono">
+            <div className="bg-[#111827] border border-[#1e293b] rounded px-3 py-2">
+              <div className="text-[#6b7280] uppercase tracking-wide mb-1">What it measures</div>
+              <div className="text-[#9ca3af]">
+                Standard deviation of <span className="text-white">log returns</span> over 76 bars, scaled by √76.
+                Higher = more chaotic price moves.
+              </div>
+            </div>
+            <div className="bg-[#111827] border border-[#1e293b] rounded px-3 py-2">
+              <div className="text-[#6b7280] uppercase tracking-wide mb-1">Trade filter</div>
+              <div className="text-[#9ca3af]">
+                Only enters a trade when <span className="text-green-400">HV &lt; 50%</span> — low volatility means
+                EMA crossovers are more reliable signals.
+              </div>
+            </div>
+            <div className="bg-[#111827] border border-[#1e293b] rounded px-3 py-2">
+              <div className="text-[#6b7280] uppercase tracking-wide mb-1">Reading the chart</div>
+              <div className="text-[#9ca3af]">
+                <span className="text-green-400">Green zone</span> (below 50) = tradeable.
+                <span className="text-red-400"> Red line</span> = 50% threshold.
+                Line turns <span className="text-amber-400">amber</span> when too hot.
+              </div>
+            </div>
+          </div>
+
+          {/* Recharts line chart */}
+          <div className="px-4 pt-2 pb-4">
+            {hvChartData.length === 0 ? (
+              <Skeleton className="h-[180px] w-full rounded" />
+            ) : (
+              <ResponsiveContainer width="100%" height={180}>
+                <LineChart data={hvChartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
+                  <XAxis dataKey="idx" hide />
+                  <YAxis
+                    domain={[0, hvMax]}
+                    tick={{ fill: "#6b7280", fontSize: 10, fontFamily: "monospace" }}
+                    tickFormatter={(v) => `${v}%`}
+                    width={38}
+                  />
+                  {/* Green safe zone below 50 */}
+                  <ReferenceArea y1={0} y2={50} fill="#22c55e" fillOpacity={0.05} />
+                  {/* Red threshold line */}
+                  <ReferenceLine
+                    y={50}
+                    stroke="#ef4444"
+                    strokeDasharray="6 3"
+                    strokeWidth={1.5}
+                    label={{
+                      value: "50% threshold",
+                      position: "insideTopRight",
+                      fill: "#ef4444",
+                      fontSize: 10,
+                      fontFamily: "monospace",
+                    }}
+                  />
+                  <Tooltip content={<HvTooltip />} />
+                  <Line
+                    type="monotone"
+                    dataKey="hv"
+                    dot={false}
+                    stroke={hvLineColor}
+                    strokeWidth={1.5}
+                    isAnimationActive={false}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            )}
+            <div className="flex items-center gap-4 mt-2 text-[10px] font-mono text-[#4b5563]">
+              <span className="flex items-center gap-1">
+                <span className="inline-block w-3 h-0.5 bg-green-500 opacity-30"></span>
+                Green zone = HV &lt; 50 (trade enabled)
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="inline-block w-3 h-0.5 bg-red-500" style={{borderTop: "1px dashed #ef4444"}}></span>
+                Red dashed = 50% threshold
+              </span>
+              <span className="ml-auto">Last {hvChartData.length} bars shown</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
       {/* ── Footer ────────────────────────────────────────────── */}
       <div className="px-5 pb-5 text-[10px] font-mono text-[#4b5563]">
         EMA50 (orange) = 50-period exponential moving average ·
         EMA200 (purple) = 200-period exponential moving average ·
         UPTREND: price &gt; EMA50 &gt; EMA200 · DOWNTREND: price &lt; EMA50 &lt; EMA200 ·
         PULLBACK: in trend but price crosses back over EMA50 ·
-        HV(76) = Historical Volatility, period 76 · Filter: only trade when HV &lt; 50 ·
+        HV(76) = Historical Volatility: std(log-returns, 76 bars) × √76 × 100 · Filter: only trade when HV &lt; 50 ·
         CRASH: BUY when EMA50 crosses above EMA200 + HV &lt; 50 ·
         BOOM: SELL when EMA50 crosses below EMA200 + HV &lt; 50
       </div>
