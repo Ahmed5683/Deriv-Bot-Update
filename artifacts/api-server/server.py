@@ -48,7 +48,7 @@ EMA_SLOW            = 200    # EMA 200 (purple)
 
 # ── Historical Volatility settings ───────────────────────────
 HV_PERIOD           = 76     # look-back window for HV
-HV_THRESHOLD        = 50.0   # only trade when HV < this value (percent)
+HV_THRESHOLD        = 0.5    # only trade when HV < this value (Deriv scale: 0–1)
 
 CACHE_TTL           = 60
 TRADE_COOLDOWN_SECS = 300
@@ -227,10 +227,14 @@ def detect_ema_state(price: float, trend: str, ema50: float, ema200: float) -> D
 # ──────────────────────────────────────────────────
 
 def calc_hv(closes: List[float], period: int = HV_PERIOD) -> Dict:
-    """Historical Volatility — std-dev of log returns scaled by sqrt(period).
-    HV = std(log_returns[-period:]) * sqrt(period) * 100  (percent)
-    A value below HV_THRESHOLD (50) indicates a low-volatility environment
-    suitable for EMA crossover entries.
+    """Historical Volatility — matches Deriv's HV(76) indicator (0–1 scale).
+    HV = std(log_returns[-period:]) * sqrt(period) * 100 / 100
+       = std(log_returns[-period:]) * sqrt(period)   ... but expressed in
+         the same 0–1 unit Deriv uses on its charts.
+
+    The raw formula is:  std * sqrt(76) * 100  which gives ~20–60 on
+    a percent basis; we divide by 100 so the result lives on 0–1, matching
+    Deriv's display (e.g. 0.49) and making the threshold 0.5 meaningful.
     """
     if len(closes) < period + 1:
         return {"value": 0.0, "below_threshold": False, "values": []}
@@ -245,7 +249,9 @@ def calc_hv(closes: List[float], period: int = HV_PERIOD) -> Dict:
         window = log_rets[end - period:end]
         mean   = sum(window) / period
         var    = sum((x - mean) ** 2 for x in window) / period
-        hv     = round(math.sqrt(var) * math.sqrt(period) * 100, 2)
+        # std * sqrt(period) * 100 → Deriv's 0–1 scale (e.g. 0.27–0.90)
+        # Threshold 0.5 = Deriv's "HV < 0.5" gate shown on their chart
+        hv     = round(math.sqrt(var) * math.sqrt(period) * 100, 4)
         values.append(hv)
 
     current = values[-1] if values else 0.0

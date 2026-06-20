@@ -49,7 +49,7 @@ function hvDisplay(hv: { value: number; below_threshold: boolean; values: number
   if (!hv) return { label: "—", color: "text-muted-foreground" };
   const color = hv.below_threshold ? "text-green-400" : "text-amber-400";
   const tag   = hv.below_threshold ? " OK" : " HI";
-  return { label: `${hv.value.toFixed(1)}%${tag}`, color };
+  return { label: `${hv.value.toFixed(3)}${tag}`, color };
 }
 
 interface SummaryCardProps {
@@ -134,7 +134,7 @@ export default function Dashboard() {
             DERIV MARKET SCANNER
           </h1>
           <p className="text-xs text-muted-foreground font-mono mt-0.5">
-            EMA50(orange) · EMA200(purple) · HV(76) · CRASH=BUY · BOOM=SELL · signal fires on EMA cross + HV&lt;50
+            EMA50(orange) · EMA200(purple) · HV(76) · CRASH=BUY · BOOM=SELL · signal fires on EMA cross + HV&lt;0.5
             {tradingConfig
               ? tradingConfig.trading_enabled
                 ? <span className="text-green-400"> · Auto-trading ON{tradingConfig.trade_on_demo_only ? " (demo)" : " (LIVE)"} · ${tradingConfig.stake} SL${tradingConfig.stop_loss} TP${tradingConfig.take_profit}</span>
@@ -310,9 +310,9 @@ export default function Dashboard() {
 
                     <div className="space-y-0.5 mt-1">
                       <div className={`text-xs font-mono flex items-center gap-1 ${hvOk ? (isCrash ? "text-green-400" : "text-red-400") : "text-muted-foreground/40"}`}>
-                        {hvOk ? "✓" : "✗"} HV(76) &lt; 50
+                        {hvOk ? "✓" : "✗"} HV(76) &lt; 0.5
                         <span className={`ml-auto text-[10px] ${hvOk ? "text-green-400" : "text-amber-400"}`}>
-                          {hv ? `${hv.value.toFixed(1)}%` : "—"}
+                          {hv ? hv.value.toFixed(3) : "—"}
                         </span>
                       </div>
                       <div className={`text-xs font-mono flex items-center gap-1 ${crossOk ? (isCrash ? "text-green-400" : "text-red-400") : "text-muted-foreground/40"}`}>
@@ -389,9 +389,9 @@ export default function Dashboard() {
         <div className="text-xs font-mono text-muted-foreground border-t border-border pt-4">
           EMA50 (orange) / EMA200 (purple) · UPTREND: price &gt; EMA50 &gt; EMA200 · DOWNTREND: price &lt; EMA50 &lt; EMA200 ·
           PULLBACK: In trend but price crossed back over EMA50 ·
-          HV(76) = Historical Volatility, period 76 bars · Filter: only trade when HV &lt; 50 ·
-          CRASH: BUY when EMA50 crosses above EMA200 + HV &lt; 50 ·
-          BOOM: SELL when EMA50 crosses below EMA200 + HV &lt; 50 · SL $0.50 · TP $2.00
+          HV(76) = Historical Volatility, period 76 bars (Deriv scale 0–1) · Filter: only trade when HV &lt; 0.5 ·
+          CRASH: BUY when EMA50 crosses above EMA200 + HV &lt; 0.5 ·
+          BOOM: SELL when EMA50 crosses below EMA200 + HV &lt; 0.5 · SL $0.50 · TP $2.00
         </div>
       </main>
     </div>
