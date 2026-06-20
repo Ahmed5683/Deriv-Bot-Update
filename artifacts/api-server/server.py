@@ -53,9 +53,11 @@ HV_THRESHOLD        = 0.5    # only trade when HV < this value (Deriv scale: 0�
 CACHE_TTL           = 60
 TRADE_COOLDOWN_SECS = 300
 
-# Need enough candles for EMA200 warmup + HV period + analysis headroom
+# Need enough candles for EMA200 warmup + analysis headroom
 ANALYSIS_CANDLES    = 500
 CHART_CANDLES       = 700
+# Daily bars for HV: ATR(76) needs 77 daily bars to compute True Ranges
+HV_CANDLES          = 100   # daily granularity — gives ATR on day-level price swings
 
 _analysis_cache:      Optional[Dict] = None
 _analysis_cache_time: float = 0
@@ -77,7 +79,7 @@ async def ws_send_recv(ws, payload: Dict, timeout: float = 15.0) -> Dict:
     return resp
 
 
-async def _fetch_candles_once(symbol: str, count: int) -> List[Dict]:
+async def _fetch_candles_once(symbol: str, count: int, granularity: int = 60) -> List[Dict]:
     async def _do():
         async with websockets.connect(WS_URL, open_timeout=15) as ws:
             return await ws_send_recv(ws, {
@@ -85,7 +87,7 @@ async def _fetch_candles_once(symbol: str, count: int) -> List[Dict]:
                 "adjust_start_time": 1,
                 "count": count,
                 "end": "latest",
-                "granularity": 60,
+                "granularity": granularity,
                 "style": "candles",
             }, timeout=15.0)
     async with _ws_semaphore:
@@ -93,16 +95,28 @@ async def _fetch_candles_once(symbol: str, count: int) -> List[Dict]:
     return resp.get("candles", [])
 
 
-async def fetch_candles_ws(symbol: str, count: int) -> List[Dict]:
+async def fetch_candles_ws(symbol: str, count: int, granularity: int = 60) -> List[Dict]:
     """Fetch with one automatic retry and a hard per-attempt timeout."""
     try:
-        return await _fetch_candles_once(symbol, count)
+        return await _fetch_candles_once(symbol, count, granularity)
     except Exception as e:
         await asyncio.sleep(2)
         try:
-            return await _fetch_candles_once(symbol, count)
+            return await _fetch_candles_once(symbol, count, granularity)
         except Exception as e2:
             raise RuntimeError(f"fetch failed after 2 attempts: {e2}") from e2
+
+
+async def fetch_daily_candles_ws(symbol: str) -> List[Dict]:
+    """Fetch daily (86400-second) candles for ATR-based HV calculation.
+
+    The ATR-based HV formula  HV = (ATR / Price) × √252  is designed for
+    DAILY bars (252 trading days/year).  Using 1-minute OHLC would give
+    ATR/Price ≈ 0.019% per bar → HV ≈ 0.003 — far too small.
+    Daily bars capture the full intraday crash/boom swings → ATR/Price ≈ 1–3%
+    → HV in the expected 0.3–0.9 range matching Deriv's indicator display.
+    """
+    return await fetch_candles_ws(symbol, HV_CANDLES, granularity=86400)
 
 
 # ──────────────────────────────────────────────────
@@ -226,32 +240,46 @@ def detect_ema_state(price: float, trend: str, ema50: float, ema200: float) -> D
 # Indicators
 # ──────────────────────────────────────────────────
 
-def calc_hv(closes: List[float], period: int = HV_PERIOD) -> Dict:
-    """Historical Volatility — matches Deriv's HV(76) indicator (0–1 scale).
-    HV = std(log_returns[-period:]) * sqrt(period) * 100 / 100
-       = std(log_returns[-period:]) * sqrt(period)   ... but expressed in
-         the same 0–1 unit Deriv uses on its charts.
+def calc_hv(candles: List[Dict], period: int = HV_PERIOD) -> Dict:
+    """Historical Volatility — ATR-based formula matching Deriv's HV indicator.
 
-    The raw formula is:  std * sqrt(76) * 100  which gives ~20–60 on
-    a percent basis; we divide by 100 so the result lives on 0–1, matching
-    Deriv's display (e.g. 0.49) and making the threshold 0.5 meaningful.
+    HV = (ATR_period / Price) × √252
+
+    where ATR (Average True Range) captures the actual High/Low swings
+    including crash/boom spikes, not just close-to-close moves.
+
+    True Range = max(High − Low,  |High − PrevClose|,  |Low − PrevClose|)
+    ATR        = mean(TR over last `period` bars)
+    HV         = ATR / CurrentPrice × √252   → result in Deriv's 0–1 scale
+
+    Example: ATR=$2, Price=$100  →  (2/100) × 15.87 = 0.317  (31.7% annual vol)
+    Threshold 0.5 = 50% annualised volatility — only trade below this.
     """
-    if len(closes) < period + 1:
+    if len(candles) < period + 1:
         return {"value": 0.0, "below_threshold": False, "values": []}
 
-    log_rets = [
-        math.log(closes[i] / closes[i - 1])
-        for i in range(1, len(closes))
-        if closes[i - 1] > 0
-    ]
+    sqrt252 = math.sqrt(252)
+
+    # Build True Range series (needs prev close, so starts at index 1)
+    true_ranges: List[float] = []
+    for i in range(1, len(candles)):
+        high       = float(candles[i]["high"])
+        low        = float(candles[i]["low"])
+        prev_close = float(candles[i - 1]["close"])
+        tr = max(high - low, abs(high - prev_close), abs(low - prev_close))
+        true_ranges.append(tr)
+
+    # Rolling ATR → HV for each window
     values: List[float] = []
-    for end in range(period, len(log_rets) + 1):
-        window = log_rets[end - period:end]
-        mean   = sum(window) / period
-        var    = sum((x - mean) ** 2 for x in window) / period
-        # std * sqrt(period) * 100 → Deriv's 0–1 scale (e.g. 0.27–0.90)
-        # Threshold 0.5 = Deriv's "HV < 0.5" gate shown on their chart
-        hv     = round(math.sqrt(var) * math.sqrt(period) * 100, 4)
+    for end in range(period, len(true_ranges) + 1):
+        window     = true_ranges[end - period : end]
+        atr        = sum(window) / period
+        # Use the closing price at the end of this window as reference price
+        close      = float(candles[end]["close"])   # candles[end] aligns with true_ranges[end-1]
+        if close > 0:
+            hv = round((atr / close) * sqrt252, 4)
+        else:
+            hv = 0.0
         values.append(hv)
 
     current = values[-1] if values else 0.0
@@ -268,8 +296,12 @@ def calc_hv(closes: List[float], period: int = HV_PERIOD) -> Dict:
 
 async def analyze_symbol(symbol: str, config: Dict) -> Optional[Dict]:
     try:
-        candles = await fetch_candles_ws(symbol, ANALYSIS_CANDLES)
-        if len(candles) < EMA_SLOW + HV_PERIOD + 10:
+        # Fetch 1-minute candles for EMA signals, and daily candles for HV
+        candles, daily_candles = await asyncio.gather(
+            fetch_candles_ws(symbol, ANALYSIS_CANDLES),
+            fetch_daily_candles_ws(symbol),
+        )
+        if len(candles) < EMA_SLOW + 10:
             return None
 
         highs  = [float(c["high"])  for c in candles]
@@ -282,7 +314,8 @@ async def analyze_symbol(symbol: str, config: Dict) -> Optional[Dict]:
         ema50    = ema_data["ema50"]
         ema200   = ema_data["ema200"]
 
-        hv         = calc_hv(closes, HV_PERIOD)
+        # HV uses daily candles — ATR on daily bars with √252 gives correct 0–1 scale
+        hv         = calc_hv(daily_candles, HV_PERIOD)
         state_info = detect_ema_state(price, trend, ema50 or 0, ema200 or 0)
 
         volatility = round(
@@ -358,7 +391,11 @@ async def run_full_analysis() -> Dict:
 
 
 async def build_chart_data(symbol: str) -> Dict:
-    candles = await fetch_candles_ws(symbol, CHART_CANDLES)
+    # Fetch 1-minute candles (chart/EMA) and daily candles (HV) in parallel
+    candles, daily_candles = await asyncio.gather(
+        fetch_candles_ws(symbol, CHART_CANDLES),
+        fetch_daily_candles_ws(symbol),
+    )
 
     closes = [float(c["close"]) for c in candles]
 
@@ -370,7 +407,8 @@ async def build_chart_data(symbol: str) -> Dict:
     ema50_vals  = [round(v, 4) for v in ema_data["ema50_vals"]]
     ema200_vals = [round(v, 4) for v in ema_data["ema200_vals"]]
 
-    hv = calc_hv(closes, HV_PERIOD)
+    # HV uses daily candles — daily ATR + √252 → correct 0–1 scale
+    hv = calc_hv(daily_candles, HV_PERIOD)
 
     candle_data = [
         {"time": c["epoch"], "open": float(c["open"]), "high": float(c["high"]),
