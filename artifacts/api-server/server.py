@@ -18,6 +18,7 @@ import uvicorn
 APP_ID   = os.getenv("DERIV_APP_ID", "")
 TOKEN    = os.getenv("DERIV_TOKEN", "")
 PORT     = int(os.getenv("PORT", "8080"))
+# Scanner uses public app_id for market data; trading uses the user's registered APP_ID
 WS_URL   = "wss://ws.derivws.com/websockets/v3?app_id=1089"
 
 # ── Auto-trading settings (overridable via env) ──────────────
