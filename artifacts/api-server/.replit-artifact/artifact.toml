@@ -13,7 +13,7 @@ paths = ["/api"]
 run = "python3 server.py"
 
 [services.production]
-build = ["sh", "-c", "python3 -m venv .venv && .venv/bin/pip install --upgrade pip && .venv/bin/pip install -r requirements.txt"]
+build = ["sh", "-c", "uv venv .venv && uv pip install --python .venv/bin/python3 -r requirements.txt"]
 run = ["sh", "-c", ".venv/bin/python3 server.py"]
 
 [services.production.env]
