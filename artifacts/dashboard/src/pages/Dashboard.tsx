@@ -45,7 +45,7 @@ function trendArrow(trend: Trend) {
   return <span className="text-gray-400 font-bold">⟷</span>;
 }
 
-function hvDisplay(hv: { value: number; below_threshold: boolean; values: number[] } | undefined) {
+function hvDisplay(hv: { value: number; below_threshold: boolean } | undefined) {
   if (!hv) return { label: "—", color: "text-muted-foreground" };
   const color = hv.below_threshold ? "text-green-400" : "text-amber-400";
   const tag   = hv.below_threshold ? " OK" : " HI";

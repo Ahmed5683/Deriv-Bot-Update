@@ -1,0 +1,2 @@
+- [Publish error — TS project refs](ts-project-refs.md) — lib/api-client-react must not use composite tsconfig; remove it and the references array from dashboard tsconfig to fix TS6305 publish errors.
+- [DPO+Aroon strategy](strategy.md) — BOOM=BUY on DPO cross_up+Aroon up_gt_down+HV<0.5; CRASH=SELL on DPO cross_down+Aroon down_gt_up+HV<0.5. HV uses ATR-based √525600 annualisation.

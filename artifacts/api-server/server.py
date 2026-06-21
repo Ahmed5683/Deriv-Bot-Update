@@ -322,29 +322,42 @@ def calc_aroon(candles: List[Dict], period: int = AROON_PERIOD) -> Dict:
     Window = the `period` bars immediately before the current bar.
     Aroon Up   = ((period − days_since_highest_high) / period) × 100
     Aroon Down = ((period − days_since_lowest_low)  / period) × 100
+    Returns current values plus last 100 historical up/down values.
     """
     if len(candles) < period + 1:
-        return {"up": None, "down": None, "up_gt_down": False, "down_gt_up": False}
+        return {"up": None, "down": None, "up_gt_down": False, "down_gt_up": False,
+                "up_values": [], "down_values": []}
 
-    # candles[-period-1:-1] gives exactly `period` bars before the last bar
-    window = candles[-period - 1:-1]
-    highs  = [float(c["high"]) for c in window]
-    lows   = [float(c["low"])  for c in window]
+    up_vals:   List[float] = []
+    down_vals: List[float] = []
 
-    high_idx = highs.index(max(highs))
-    low_idx  = lows.index(min(lows))
+    # Compute rolling Aroon for last 100 bars (or as many as available)
+    total      = len(candles)
+    start_idx  = max(period + 1, total - 100)
+    for i in range(start_idx, total):
+        window = candles[i - period - 1: i - 1]
+        if len(window) < period:
+            continue
+        highs = [float(c["high"]) for c in window]
+        lows  = [float(c["low"])  for c in window]
+        hi_idx  = highs.index(max(highs))
+        lo_idx  = lows.index(min(lows))
+        dsH = period - hi_idx - 1
+        dsL = period - lo_idx - 1
+        up_vals.append(round(((period - dsH) / period) * 100, 1))
+        down_vals.append(round(((period - dsL) / period) * 100, 1))
 
-    days_since_high = period - high_idx - 1
-    days_since_low  = period - low_idx  - 1
-
-    aroon_up   = round(((period - days_since_high) / period) * 100, 1)
-    aroon_down = round(((period - days_since_low)  / period) * 100, 1)
+    # Current value from the last computed bar
+    aroon_up   = up_vals[-1]   if up_vals   else None
+    aroon_down = down_vals[-1] if down_vals else None
 
     return {
-        "up":         aroon_up,
-        "down":       aroon_down,
-        "up_gt_down": aroon_up > aroon_down,
-        "down_gt_up": aroon_down > aroon_up,
+        "up":          aroon_up,
+        "down":        aroon_down,
+        "up_gt_down":  (aroon_up or 0) > (aroon_down or 0),
+        "down_gt_up":  (aroon_down or 0) > (aroon_up or 0),
+        "up_values":   up_vals,
+        "down_values": down_vals,
     }
 
 
