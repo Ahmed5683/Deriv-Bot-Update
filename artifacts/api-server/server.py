@@ -13,13 +13,18 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 import websockets
+import httpx
 import uvicorn
 
 APP_ID   = os.getenv("DERIV_APP_ID", "")
 TOKEN    = os.getenv("DERIV_TOKEN", "")
 PORT     = int(os.getenv("PORT", "8080"))
-# Scanner uses public app_id for market data; trading uses the user's registered APP_ID
-WS_URL   = "wss://ws.derivws.com/websockets/v3?app_id=1089"
+
+# Old WebSocket endpoint — still used for market scanning (OHLC / tick data)
+WS_URL        = "wss://ws.derivws.com/websockets/v3?app_id=1089"
+
+# New Deriv REST base URL (v2 API)
+DERIV_REST    = "https://api.derivws.com"
 
 # ── Auto-trading settings (overridable via env) ──────────────
 TRADE_STAKE        = float(os.getenv("TRADE_STAKE",        "1.0"))
@@ -504,18 +509,72 @@ async def build_chart_data(symbol: str) -> Dict:
 
 
 # ──────────────────────────────────────────────────
-# Auto-trading engine
+# Auto-trading engine  (new Deriv API v2)
 # ──────────────────────────────────────────────────
 
+async def _get_authenticated_ws_url() -> str:
+    """Use new Deriv REST API to get an OTP-authenticated WebSocket URL.
+
+    Flow:
+      1. GET /trading/v1/options/accounts  → pick demo or real account
+      2. POST /trading/v1/options/accounts/{id}/otp → get authenticated WS URL
+    """
+    headers = {
+        "Authorization": f"Bearer {TOKEN}",
+        "Deriv-App-ID":  APP_ID,
+        "Content-Type":  "application/json",
+    }
+    target_type = "demo" if TRADE_ON_DEMO_ONLY else "real"
+
+    async with httpx.AsyncClient(timeout=15) as client:
+        # Step 1 — list accounts
+        resp = await client.get(f"{DERIV_REST}/trading/v1/options/accounts", headers=headers)
+        if resp.status_code != 200:
+            raise RuntimeError(f"GET accounts failed {resp.status_code}: {resp.text}")
+        accounts = resp.json().get("data", [])
+
+        account = next(
+            (a for a in accounts if a.get("account_type") == target_type and a.get("status") == "active"),
+            None
+        )
+        if not account:
+            raise RuntimeError(
+                f"No active {target_type} account found. "
+                f"Available: {[a.get('account_type') for a in accounts]}"
+            )
+
+        account_id = account["account_id"]
+        print(f"[TRADE]     Using account {account_id} ({target_type}), "
+              f"balance={account.get('balance')} {account.get('currency')}")
+
+        # Step 2 — get OTP → authenticated WS URL
+        otp_resp = await client.post(
+            f"{DERIV_REST}/trading/v1/options/accounts/{account_id}/otp",
+            headers=headers,
+        )
+        if otp_resp.status_code not in (200, 201):
+            raise RuntimeError(f"OTP request failed {otp_resp.status_code}: {otp_resp.text}")
+
+        ws_url = otp_resp.json()["data"]["url"]
+        print(f"[TRADE]     Authenticated WS URL obtained")
+        return ws_url
+
+
 async def _place_multiplier_trade(symbol: str, contract_type: str) -> Dict:
-    """Place MULTUP or MULTDOWN via Deriv WebSocket API with retry on WS errors."""
-    if not TOKEN:
+    """Place MULTUP or MULTDOWN via new Deriv API v2 WebSocket."""
+    if not TOKEN or not APP_ID:
         return {"ok": False,
-                "error": "DERIV_TOKEN not configured",
+                "error": "DERIV_TOKEN and DERIV_APP_ID not configured",
+                "contract_type": contract_type, "symbol": symbol}
+
+    # Get a fresh OTP-authenticated WebSocket URL
+    try:
+        trade_ws = await _get_authenticated_ws_url()
+    except Exception as e:
+        return {"ok": False, "error": f"Auth setup failed: {e}",
                 "contract_type": contract_type, "symbol": symbol}
 
     multiplier = SYMBOL_CONFIG[symbol]["multiplier"]
-    trade_ws   = WS_URL   # same public endpoint as scanner; TOKEN handles account auth
     last_error = "unknown"
 
     for attempt in range(3):
@@ -523,41 +582,33 @@ async def _place_multiplier_trade(symbol: str, contract_type: str) -> Dict:
             async with websockets.connect(
                 trade_ws,
                 open_timeout=20,
-                ping_interval=None,   # disable auto-ping so long requests don't get disconnected
+                ping_interval=None,
             ) as ws:
-                auth_resp = await ws_send_recv(ws, {"authorize": TOKEN}, timeout=20.0)
-                if auth_resp.get("error"):
-                    err_msg = auth_resp["error"].get("message", str(auth_resp["error"]))
-                    return {"ok": False, "error": f"Auth failed: {err_msg}",
-                            "contract_type": contract_type, "symbol": symbol}
-                auth = auth_resp.get("authorize", {})
-
-                if TRADE_ON_DEMO_ONLY and auth.get("is_virtual") != 1:
-                    return {"ok": False,
-                            "error": "Real-money account — set TRADE_ON_DEMO_ONLY=false to allow.",
-                            "contract_type": contract_type, "symbol": symbol}
+                # No authorize step needed — OTP URL is pre-authenticated
 
                 prop_resp = await ws_send_recv(ws, {
-                    "proposal":      1,
-                    "amount":        TRADE_STAKE,
-                    "basis":         "stake",
-                    "contract_type": contract_type,
-                    "currency":      "USD",
-                    "symbol":        symbol,
-                    "multiplier":    multiplier,
-                    "limit_order":   {"stop_loss": TRADE_STOP_LOSS,
-                                     "take_profit": TRADE_TAKE_PROFIT},
+                    "proposal":           1,
+                    "amount":             TRADE_STAKE,
+                    "basis":              "stake",
+                    "contract_type":      contract_type,
+                    "currency":           "USD",
+                    "underlying_symbol":  symbol,   # new API uses underlying_symbol
+                    "multiplier":         multiplier,
+                    "limit_order":        {"stop_loss": TRADE_STOP_LOSS,
+                                          "take_profit": TRADE_TAKE_PROFIT},
                 }, timeout=20.0)
+
                 if prop_resp.get("error"):
                     err_msg = prop_resp["error"].get("message", str(prop_resp["error"]))
                     return {"ok": False, "error": f"Proposal failed: {err_msg}",
                             "contract_type": contract_type, "symbol": symbol}
+
                 proposal    = prop_resp.get("proposal", {})
                 proposal_id = proposal.get("id")
                 ask_price   = proposal.get("ask_price")
 
                 if not proposal_id:
-                    return {"ok": False, "error": "No proposal ID from Deriv",
+                    return {"ok": False, "error": "No proposal ID returned by Deriv",
                             "contract_type": contract_type, "symbol": symbol}
 
                 buy_resp = await ws_send_recv(ws, {"buy": proposal_id, "price": ask_price}, timeout=20.0)
@@ -565,8 +616,8 @@ async def _place_multiplier_trade(symbol: str, contract_type: str) -> Dict:
                     err_msg = buy_resp["error"].get("message", str(buy_resp["error"]))
                     return {"ok": False, "error": f"Buy failed: {err_msg}",
                             "contract_type": contract_type, "symbol": symbol}
-                buy = buy_resp.get("buy", {})
 
+                buy = buy_resp.get("buy", {})
                 return {
                     "ok":            True,
                     "contract_id":   buy.get("contract_id"),
@@ -582,14 +633,12 @@ async def _place_multiplier_trade(symbol: str, contract_type: str) -> Dict:
             last_error = f"WS error (attempt {attempt+1}/3): {e}"
             print(f"[TRADE WS]  {symbol} {last_error}")
             if attempt < 2:
-                await asyncio.sleep(2 ** attempt)   # back-off: 1s, 2s
+                await asyncio.sleep(2 ** attempt)
         except asyncio.TimeoutError:
             last_error = f"Timeout (attempt {attempt+1}/3)"
             print(f"[TRADE WS]  {symbol} {last_error}")
             if attempt < 2:
                 await asyncio.sleep(2 ** attempt)
-        except RuntimeError as e:
-            return {"ok": False, "error": str(e), "contract_type": contract_type, "symbol": symbol}
         except Exception as e:
             return {"ok": False, "error": str(e), "contract_type": contract_type, "symbol": symbol}
 
