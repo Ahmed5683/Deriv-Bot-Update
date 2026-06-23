@@ -509,13 +509,13 @@ async def build_chart_data(symbol: str) -> Dict:
 
 async def _place_multiplier_trade(symbol: str, contract_type: str) -> Dict:
     """Place MULTUP or MULTDOWN via Deriv WebSocket API with retry on WS errors."""
-    if not TOKEN or not APP_ID:
+    if not TOKEN:
         return {"ok": False,
-                "error": "DERIV_APP_ID and DERIV_TOKEN not configured",
+                "error": "DERIV_TOKEN not configured",
                 "contract_type": contract_type, "symbol": symbol}
 
     multiplier = SYMBOL_CONFIG[symbol]["multiplier"]
-    trade_ws   = f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}"
+    trade_ws   = WS_URL   # same public endpoint as scanner; TOKEN handles account auth
     last_error = "unknown"
 
     for attempt in range(3):
@@ -526,7 +526,11 @@ async def _place_multiplier_trade(symbol: str, contract_type: str) -> Dict:
                 ping_interval=None,   # disable auto-ping so long requests don't get disconnected
             ) as ws:
                 auth_resp = await ws_send_recv(ws, {"authorize": TOKEN}, timeout=20.0)
-                auth      = auth_resp.get("authorize", {})
+                if auth_resp.get("error"):
+                    err_msg = auth_resp["error"].get("message", str(auth_resp["error"]))
+                    return {"ok": False, "error": f"Auth failed: {err_msg}",
+                            "contract_type": contract_type, "symbol": symbol}
+                auth = auth_resp.get("authorize", {})
 
                 if TRADE_ON_DEMO_ONLY and auth.get("is_virtual") != 1:
                     return {"ok": False,
@@ -544,6 +548,10 @@ async def _place_multiplier_trade(symbol: str, contract_type: str) -> Dict:
                     "limit_order":   {"stop_loss": TRADE_STOP_LOSS,
                                      "take_profit": TRADE_TAKE_PROFIT},
                 }, timeout=20.0)
+                if prop_resp.get("error"):
+                    err_msg = prop_resp["error"].get("message", str(prop_resp["error"]))
+                    return {"ok": False, "error": f"Proposal failed: {err_msg}",
+                            "contract_type": contract_type, "symbol": symbol}
                 proposal    = prop_resp.get("proposal", {})
                 proposal_id = proposal.get("id")
                 ask_price   = proposal.get("ask_price")
@@ -553,7 +561,11 @@ async def _place_multiplier_trade(symbol: str, contract_type: str) -> Dict:
                             "contract_type": contract_type, "symbol": symbol}
 
                 buy_resp = await ws_send_recv(ws, {"buy": proposal_id, "price": ask_price}, timeout=20.0)
-                buy      = buy_resp.get("buy", {})
+                if buy_resp.get("error"):
+                    err_msg = buy_resp["error"].get("message", str(buy_resp["error"]))
+                    return {"ok": False, "error": f"Buy failed: {err_msg}",
+                            "contract_type": contract_type, "symbol": symbol}
+                buy = buy_resp.get("buy", {})
 
                 return {
                     "ok":            True,
