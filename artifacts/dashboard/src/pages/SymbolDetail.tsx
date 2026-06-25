@@ -21,8 +21,8 @@ import {
 } from "recharts";
 
 const ALL_SYMBOLS = [
-  "CRASH500","CRASH600","CRASH900","CRASH1000",
-  "BOOM500","BOOM600","BOOM900","BOOM1000",
+  "CRASH600","CRASH900","CRASH1000",
+  "BOOM600","BOOM900","BOOM1000",
 ];
 
 function StatPill({ label, value, color }: { label: string; value: string; color: string }) {
@@ -79,15 +79,13 @@ export default function SymbolDetail() {
 
   const dpo   = ((chart as any)?.dpo   ?? (symData as any)?.dpo)   as { value: number | null; cross_up: boolean; cross_down: boolean; values: number[] } | undefined;
   const aroon = ((chart as any)?.aroon ?? (symData as any)?.aroon) as { up: number | null; down: number | null; up_gt_down: boolean; down_gt_up: boolean; up_values: number[]; down_values: number[] } | undefined;
-  const hv    = ((chart as any)?.hv    ?? (symData as any)?.hv)    as { value: number; below_threshold: boolean } | undefined;
 
   const isBoom  = symbol?.startsWith("BOOM")  ?? false;
   const isCrash = symbol?.startsWith("CRASH") ?? false;
 
-  const signalActive = hv?.below_threshold && (
+  const signalActive =
     (isBoom  && dpo?.cross_up   && aroon?.up_gt_down)  ||
-    (isCrash && dpo?.cross_down && aroon?.down_gt_up)
-  );
+    (isCrash && dpo?.cross_down && aroon?.down_gt_up);
   const signalDir   = isBoom ? "BUY" : "SELL";
   const signalColor = isBoom ? "text-green-400" : "text-red-400";
 
@@ -110,7 +108,7 @@ export default function SymbolDetail() {
 
   const symbolOptions = symbolList ?? ALL_SYMBOLS.map(s => ({ symbol: s, name: s, multiplier: 0 }));
 
-  const dpoValues: number[]   = dpo?.values   ?? [];
+  const dpoValues: number[]       = dpo?.values       ?? [];
   const aroonUpValues: number[]   = aroon?.up_values   ?? [];
   const aroonDownValues: number[] = aroon?.down_values ?? [];
 
@@ -178,7 +176,7 @@ export default function SymbolDetail() {
       <div className="px-5 py-2 flex items-center gap-5 border-b border-[#1e293b] bg-[#0d1117]">
         <div className="flex items-center gap-2 text-xs font-mono text-[#9ca3af]">
           <span className="font-bold text-cyan-400">Strategy:</span>
-          DPO(250) zero-cross + Aroon(200) confirmation · HV filter &lt; 0.5
+          DPO(350) zero-cross + Aroon(350) confirmation
         </div>
         <div className="flex items-center gap-3 ml-auto">
           {signalActive && (
@@ -197,23 +195,16 @@ export default function SymbolDetail() {
         {symData && (
           <StatPill label="Volatility (20-bar)" value={`${symData.volatility.toFixed(1)}%`} color="text-foreground" />
         )}
-        {hv && (
-          <StatPill
-            label="HV (ATR-based, 1-min · √525600)"
-            value={`${hv.value.toFixed(4)}  ${hv.below_threshold ? "✓ filter OK" : "✗ too high"}`}
-            color={hv.below_threshold ? "text-green-400" : "text-amber-400"}
-          />
-        )}
         {dpo && (
           <StatPill
-            label={`DPO(250)${dpo.cross_up ? " ↑ crossed 0" : dpo.cross_down ? " ↓ crossed 0" : ""}`}
+            label={`DPO(350)${dpo.cross_up ? " ↑ crossed 0" : dpo.cross_down ? " ↓ crossed 0" : ""}`}
             value={dpo.value != null ? dpo.value.toFixed(4) : "—"}
             color={dpo.cross_up ? "text-green-400" : dpo.cross_down ? "text-red-400" : dpo.value != null && dpo.value > 0 ? "text-green-400/70" : "text-red-400/70"}
           />
         )}
         {aroon && (
           <StatPill
-            label="Aroon(200)  Up / Down"
+            label="Aroon(350)  Up / Down"
             value={`${aroon.up?.toFixed(1) ?? "—"} / ${aroon.down?.toFixed(1) ?? "—"}`}
             color={aroon.up_gt_down ? "text-green-400" : aroon.down_gt_up ? "text-red-400" : "text-muted-foreground"}
           />
@@ -221,14 +212,14 @@ export default function SymbolDetail() {
         {isBoom && dpo && aroon && (
           <StatPill
             label="BOOM signal conditions"
-            value={`DPO↑: ${dpo.cross_up ? "✓" : "✗"}  AroonU>D: ${aroon.up_gt_down ? "✓" : "✗"}  HV<0.5: ${hv?.below_threshold ? "✓" : "✗"}`}
+            value={`DPO↑: ${dpo.cross_up ? "✓" : "✗"}  AroonU>D: ${aroon.up_gt_down ? "✓" : "✗"}`}
             color={signalActive ? "text-green-400" : "text-muted-foreground"}
           />
         )}
         {isCrash && dpo && aroon && (
           <StatPill
             label="CRASH signal conditions"
-            value={`DPO↓: ${dpo.cross_down ? "✓" : "✗"}  AroonD>U: ${aroon.down_gt_up ? "✓" : "✗"}  HV<0.5: ${hv?.below_threshold ? "✓" : "✗"}`}
+            value={`DPO↓: ${dpo.cross_down ? "✓" : "✗"}  AroonD>U: ${aroon.down_gt_up ? "✓" : "✗"}`}
             color={signalActive ? "text-red-400" : "text-muted-foreground"}
           />
         )}
@@ -248,7 +239,7 @@ export default function SymbolDetail() {
         <div className="rounded-lg border border-[#1e293b] bg-[#0d1117] overflow-hidden">
           <div className="px-4 py-2 border-b border-[#1e293b]">
             <span className="text-[11px] font-mono text-[#6b7280]">
-              {symbol} — last {(chart as any)?.bar_count ?? 500} candles (1m) · drag to scroll · wheel to pan
+              {symbol} — last {(chart as any)?.bar_count ?? 650} candles (1m) · drag to scroll · wheel to pan
             </span>
           </div>
           {chartLoading ? (
@@ -264,9 +255,9 @@ export default function SymbolDetail() {
         <div className="rounded-lg border border-[#1e293b] bg-[#0d1117] overflow-hidden">
           <div className="px-4 py-3 border-b border-[#1e293b] flex items-center justify-between">
             <div>
-              <span className="text-sm font-mono font-semibold text-foreground">DPO(250)</span>
+              <span className="text-sm font-mono font-semibold text-foreground">DPO(350)</span>
               <span className="text-[11px] font-mono text-[#6b7280] ml-2">
-                Detrended Price Oscillator · period 250 · shift 126
+                Detrended Price Oscillator · period 350 · shift 176
               </span>
             </div>
             {dpo?.value != null && (
@@ -292,7 +283,7 @@ export default function SymbolDetail() {
             <div className="bg-[#111827] border border-[#1e293b] rounded px-3 py-2">
               <div className="text-[#6b7280] uppercase tracking-wide mb-1">What it measures</div>
               <div className="text-[#9ca3af]">
-                Price minus its <span className="text-white">displaced SMA(250)</span>. Removes the long-term trend, leaving cyclical price movement.
+                Price minus its <span className="text-white">displaced SMA(350)</span>. Removes the long-term trend, leaving cyclical price movement.
               </div>
             </div>
             <div className="bg-[#111827] border border-[#1e293b] rounded px-3 py-2">
@@ -359,9 +350,9 @@ export default function SymbolDetail() {
         <div className="rounded-lg border border-[#1e293b] bg-[#0d1117] overflow-hidden">
           <div className="px-4 py-3 border-b border-[#1e293b] flex items-center justify-between">
             <div>
-              <span className="text-sm font-mono font-semibold text-foreground">Aroon(200)</span>
+              <span className="text-sm font-mono font-semibold text-foreground">Aroon(350)</span>
               <span className="text-[11px] font-mono text-[#6b7280] ml-2">
-                Up (green) / Down (red) · period 200 · scale 0–100
+                Up (green) / Down (red) · period 350 · scale 0–100
               </span>
             </div>
             {aroon?.up != null && aroon?.down != null && (
@@ -386,7 +377,7 @@ export default function SymbolDetail() {
             <div className="bg-[#111827] border border-[#1e293b] rounded px-3 py-2">
               <div className="text-[#6b7280] uppercase tracking-wide mb-1">What it measures</div>
               <div className="text-[#9ca3af]">
-                How recently the <span className="text-green-400">highest high</span> (Up) and <span className="text-red-400">lowest low</span> (Down) occurred within 200 bars.
+                How recently the <span className="text-green-400">highest high</span> (Up) and <span className="text-red-400">lowest low</span> (Down) occurred within 350 bars.
               </div>
             </div>
             <div className="bg-[#111827] border border-[#1e293b] rounded px-3 py-2">
@@ -448,9 +439,9 @@ export default function SymbolDetail() {
 
       {/* ── Footer ── */}
       <div className="px-5 pb-5 text-[10px] font-mono text-[#4b5563]">
-        Strategy: DPO(250) + Aroon(200) · HV(76) filter — ATR-based, 24/7 annualised √525,600 ·
-        BOOM=BUY: DPO crosses above 0 + Aroon Up &gt; Down + HV &lt; 0.5 ·
-        CRASH=SELL: DPO crosses below 0 + Aroon Down &gt; Up + HV &lt; 0.5 ·
+        Strategy: DPO(350) + Aroon(350) ·
+        BOOM=BUY: DPO crosses above 0 + Aroon Up &gt; Down ·
+        CRASH=SELL: DPO crosses below 0 + Aroon Down &gt; Up ·
         SL $0.50 · TP $2.00 · Cooldown 5 min per symbol
       </div>
     </div>
