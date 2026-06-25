@@ -38,12 +38,10 @@ _ws_semaphore = asyncio.Semaphore(15)
 SYMBOL_CONFIG = {
     # Crash Indices
     "CRASH500":  {"multiplier": 300, "name": "Crash 500"},
-    "CRASH600":  {"multiplier": 400, "name": "Crash 600"},
     "CRASH900":  {"multiplier": 400, "name": "Crash 900"},
     "CRASH1000": {"multiplier": 400, "name": "Crash 1000"},
     # Boom Indices
     "BOOM500":   {"multiplier": 300, "name": "Boom 500"},
-    "BOOM600":   {"multiplier": 400, "name": "Boom 600"},
     "BOOM900":   {"multiplier": 400, "name": "Boom 900"},
     "BOOM1000":  {"multiplier": 300, "name": "Boom 1000"},
 }
@@ -60,15 +58,15 @@ HV_ANNUALIZE        = math.sqrt(365 * 24 * 60)   # ≈ 725.0
 HV_THRESHOLD        = 0.5    # block trading when HV ≥ 0.5 (high volatility)
 
 # ── DPO + Aroon strategy settings ────────────────────────────
-DPO_PERIOD          = 250    # Detrended Price Oscillator period
-AROON_PERIOD        = 200    # Aroon Up/Down period
+DPO_PERIOD          = 350    # Detrended Price Oscillator period
+AROON_PERIOD        = 350    # Aroon Up/Down period
 
 CACHE_TTL           = 60
 TRADE_COOLDOWN_SECS = 300
 
-# Need enough candles for DPO(250) + shift(126) = 376 bars, rounded up
-ANALYSIS_CANDLES    = 500
-CHART_CANDLES       = 700
+# Need enough candles for DPO(350) + shift(176) = 526 bars, rounded up
+ANALYSIS_CANDLES    = 650
+CHART_CANDLES       = 850
 
 _analysis_cache:      Optional[Dict] = None
 _analysis_cache_time: float = 0
