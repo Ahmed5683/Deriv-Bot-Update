@@ -1,7 +1,6 @@
 import asyncio
 import os
 import time
-import math
 import json
 from datetime import datetime
 from typing import Optional, List, Dict, Any
@@ -49,13 +48,6 @@ SYMBOL_CONFIG = {
 # ── EMA settings ─────────────────────────────────────────────
 EMA_FAST            = 50     # EMA 50  (orange)
 EMA_SLOW            = 200    # EMA 200 (purple)
-
-# ── Historical Volatility settings ───────────────────────────
-HV_PERIOD           = 76     # ATR look-back window
-# For 24/7 1-minute synthetic indices: 365 × 24 × 60 = 525,600 bars/year
-# HV = (ATR / Price) × √525600  → same formula as daily but with minute-scale N
-HV_ANNUALIZE        = math.sqrt(365 * 24 * 60)   # ≈ 725.0
-HV_THRESHOLD        = 0.5    # block trading when HV ≥ 0.5 (high volatility)
 
 # ── DPO + Aroon strategy settings ────────────────────────────
 DPO_PERIOD          = 350    # Detrended Price Oscillator period
@@ -239,46 +231,6 @@ def detect_ema_state(price: float, trend: str, ema50: float, ema200: float) -> D
 # Indicators
 # ──────────────────────────────────────────────────
 
-def calc_hv(candles: List[Dict], period: int = HV_PERIOD) -> Dict:
-    """Historical Volatility on 1-minute candles — ATR-based, properly annualised.
-
-    Same formula as daily HV but N = minutes per year for a 24/7 market:
-        N   = 365 × 24 × 60 = 525,600
-        √N  ≈ 725  (HV_ANNUALIZE constant)
-        HV  = (ATR_period / Price) × √N
-
-    True Range = max(High − Low,  |High − PrevClose|,  |Low − PrevClose|)
-    The |High/Low − PrevClose| terms capture between-bar crash/boom gaps.
-    ATR = simple mean of TR over `period` bars.
-    Threshold 0.5 → block trading when annualised vol ≥ 50%.
-    """
-    if len(candles) < period + 1:
-        return {"value": 0.0, "below_threshold": False, "values": []}
-
-    true_ranges: List[float] = []
-    for i in range(1, len(candles)):
-        high       = float(candles[i]["high"])
-        low        = float(candles[i]["low"])
-        prev_close = float(candles[i - 1]["close"])
-        tr = max(high - low, abs(high - prev_close), abs(low - prev_close))
-        true_ranges.append(tr)
-
-    values: List[float] = []
-    for end in range(period, len(true_ranges) + 1):
-        window = true_ranges[end - period : end]
-        atr    = sum(window) / period
-        close  = float(candles[end]["close"])
-        hv     = round((atr / close) * HV_ANNUALIZE, 4) if close > 0 else 0.0
-        values.append(hv)
-
-    current = values[-1] if values else 0.0
-    return {
-        "value":           current,
-        "below_threshold": current < HV_THRESHOLD,
-        "values":          values[-100:],
-    }
-
-
 def calc_dpo(closes: List[float], period: int = DPO_PERIOD) -> Dict:
     """Detrended Price Oscillator — identical to the user's reference implementation.
 
@@ -385,7 +337,6 @@ async def analyze_symbol(symbol: str, config: Dict) -> Optional[Dict]:
         ema50      = ema_data["ema50"]
         ema200     = ema_data["ema200"]
 
-        hv         = calc_hv(candles, HV_PERIOD)
         dpo        = calc_dpo(closes, DPO_PERIOD)
         aroon      = calc_aroon(candles, AROON_PERIOD)
         state_info = detect_ema_state(price, trend, ema50 or 0, ema200 or 0)
@@ -408,7 +359,6 @@ async def analyze_symbol(symbol: str, config: Dict) -> Optional[Dict]:
             "bos_level":     state_info.get("bos_level"),
             "choch_level":   state_info.get("choch_level"),
             "description":   state_info["description"],
-            "hv":            hv,
             "dpo":           dpo,
             "aroon":         aroon,
             "ema_cross": {
@@ -477,7 +427,6 @@ async def build_chart_data(symbol: str) -> Dict:
     ema50_vals  = [round(v, 4) for v in ema_data["ema50_vals"]]
     ema200_vals = [round(v, 4) for v in ema_data["ema200_vals"]]
 
-    hv    = calc_hv(candles, HV_PERIOD)
     dpo   = calc_dpo(closes, DPO_PERIOD)
     aroon = calc_aroon(candles, AROON_PERIOD)
 
@@ -494,7 +443,6 @@ async def build_chart_data(symbol: str) -> Dict:
         "ema200_values": ema200_vals,
         "ema50":         ema50,
         "ema200":        ema200,
-        "hv":            hv,
         "dpo":           dpo,
         "aroon":         aroon,
         "ema_cross": {
@@ -647,7 +595,6 @@ async def _trigger_trade_if_confirmed(sym: Dict) -> None:
     """DPO + Aroon strategy:
       BOOM  symbols → BUY  (MULTUP):   DPO crosses above 0  AND  Aroon Up > Aroon Down
       CRASH symbols → SELL (MULTDOWN): DPO crosses below 0  AND  Aroon Down > Aroon Up
-    HV filter: skip if annualised vol ≥ 0.5 (high-volatility regime).
     """
     global _trade_log, _trade_cooldown
 
@@ -657,13 +604,8 @@ async def _trigger_trade_if_confirmed(sym: Dict) -> None:
     if not is_boom and not is_crash:
         return
 
-    hv    = sym.get("hv")    or {}
     dpo   = sym.get("dpo")   or {}
     aroon = sym.get("aroon") or {}
-
-    # HV gate — skip high-volatility periods
-    if not hv.get("below_threshold", True):
-        return
 
     if is_boom:
         # Buy signal: DPO crosses from − to + AND Aroon Up dominant
@@ -685,7 +627,6 @@ async def _trigger_trade_if_confirmed(sym: Dict) -> None:
     _trade_cooldown[symbol] = now
     result    = await _place_multiplier_trade(symbol, contract_type)
     direction = "BUY" if contract_type == "MULTUP" else "SELL"
-    hv_val    = hv.get("value", 0.0)
     dpo_val   = dpo.get("value", 0.0)
 
     entry = {
@@ -695,7 +636,6 @@ async def _trigger_trade_if_confirmed(sym: Dict) -> None:
         "contract_type": contract_type,
         "strategy":      "DPO+Aroon",
         "signal":        signal_label,
-        "hv":            round(hv_val, 4),
         "dpo":           round(dpo_val, 4) if dpo_val else None,
         "aroon_up":      aroon.get("up"),
         "aroon_down":    aroon.get("down"),
@@ -708,7 +648,7 @@ async def _trigger_trade_if_confirmed(sym: Dict) -> None:
         _trade_log = _trade_log[:50]
 
     status = f"✅ {result.get('contract_id')}" if result.get("ok") else f"❌ {result.get('error')}"
-    print(f"[TRADE] {symbol} {direction} | {signal_label} | HV={hv_val:.3f} DPO={dpo_val} | {status}")
+    print(f"[TRADE] {symbol} {direction} | {signal_label} | DPO={dpo_val} | {status}")
 
 
 # ──────────────────────────────────────────────────
@@ -813,7 +753,7 @@ if _FRONTEND.exists():
 @app.on_event("startup")
 async def start_background_scanner():
     async def _loop():
-        print(f"[SCANNER] Started — Strategy: DPO({DPO_PERIOD})+Aroon({AROON_PERIOD}) | HV({HV_PERIOD}) threshold={HV_THRESHOLD} | BOOM=BUY · CRASH=SELL")
+        print(f"[SCANNER] Started — Strategy: DPO({DPO_PERIOD})+Aroon({AROON_PERIOD}) | BOOM=BUY · CRASH=SELL")
         while True:
             tick_start = time.time()
             try:
@@ -823,7 +763,7 @@ async def start_background_scanner():
                 _analysis_cache_time = time.time()
                 pb      = data.get("pullback_count", 0)
                 elapsed = time.time() - tick_start
-                print(f"[SCANNER] Scan complete — {len(data.get('symbols', []))} symbols | {pb} pullback(s) | {elapsed:.1f}s  [DPO+Aroon+HV]")
+                print(f"[SCANNER] Scan complete — {len(data.get('symbols', []))} symbols | {pb} pullback(s) | {elapsed:.1f}s  [DPO+Aroon]")
             except Exception as e:
                 print(f"[SCANNER] Error during scan: {e}")
             elapsed = time.time() - tick_start
