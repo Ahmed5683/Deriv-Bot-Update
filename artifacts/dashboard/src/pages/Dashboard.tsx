@@ -128,7 +128,7 @@ export default function Dashboard() {
             DERIV MARKET SCANNER
           </h1>
           <p className="text-xs text-muted-foreground font-mono mt-0.5">
-            DPO(350) + Aroon(350) · BOOM=BUY · CRASH=SELL · signal fires on DPO zero-cross + Aroon confirmation
+            DPO(500) + Aroon(350) · BOOM=SELL · CRASH=BUY · signal fires on DPO zero-cross + Aroon confirmation
             {tradingConfig
               ? tradingConfig.trading_enabled
                 ? <span className="text-green-400"> · Auto-trading ON{tradingConfig.trade_on_demo_only ? " (demo)" : " (LIVE)"} · ${tradingConfig.stake} SL${tradingConfig.stop_loss} TP${tradingConfig.take_profit}</span>
@@ -195,7 +195,7 @@ export default function Dashboard() {
                     <th className="text-center px-4 py-3">State</th>
                     <th className="text-right px-4 py-3">EMA50</th>
                     <th className="text-right px-4 py-3">EMA200</th>
-                    <th className="text-right px-4 py-3">DPO(350)</th>
+                    <th className="text-right px-4 py-3">DPO(500)</th>
                     <th className="text-center px-4 py-3">Aroon U/D</th>
                   </tr>
                 </thead>
@@ -262,7 +262,7 @@ export default function Dashboard() {
         {!isLoading && symbols.length > 0 && (
           <div className="rounded-lg border border-border/50 bg-card/20 p-4">
             <div className="text-xs font-mono text-foreground/60 font-semibold mb-3 uppercase tracking-widest">
-              ⚡ Signal Scanner — BOOM=BUY · CRASH=SELL · DPO zero-cross + Aroon confirmation
+              ⚡ Signal Scanner — BOOM=SELL · CRASH=BUY · DPO zero-cross + Aroon confirmation
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               {symbols.map(s => {
@@ -388,9 +388,9 @@ export default function Dashboard() {
         )}
 
         <div className="text-xs font-mono text-muted-foreground border-t border-border pt-4">
-          Strategy: DPO(350) + Aroon(350) ·
-          BOOM=BUY: DPO crosses above 0 + Aroon Up &gt; Down ·
-          CRASH=SELL: DPO crosses below 0 + Aroon Down &gt; Up ·
+          Strategy: DPO(500) + Aroon(350) ·
+          BOOM=SELL: DPO crosses below 0 + Aroon Down &gt; Up ·
+          CRASH=BUY: DPO crosses above 0 + Aroon Up &gt; Down ·
           SL $0.50 · TP $2.00 · Cooldown 5 min per symbol
         </div>
       </main>
