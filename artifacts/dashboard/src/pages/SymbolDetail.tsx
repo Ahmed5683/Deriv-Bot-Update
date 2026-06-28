@@ -59,6 +59,18 @@ function AroonTooltip({ active, payload }: any) {
   );
 }
 
+function AdxTooltip({ active, payload }: any) {
+  if (!active || !payload?.length) return null;
+  const val: number = payload[0].value;
+  return (
+    <div className="bg-[#111827] border border-[#1e293b] rounded px-2 py-1 text-[11px] font-mono">
+      <span className={val < 10 ? "text-green-400" : "text-yellow-400"}>
+        ADX {val.toFixed(2)}{val < 10 ? " ✓ gate open" : " ✗ gate closed"}
+      </span>
+    </div>
+  );
+}
+
 export default function SymbolDetail() {
   const { symbol } = useParams<{ symbol: string }>();
   const [, setLocation] = useLocation();
@@ -79,6 +91,7 @@ export default function SymbolDetail() {
 
   const dpo   = ((chart as any)?.dpo   ?? (symData as any)?.dpo)   as { value: number | null; cross_up: boolean; cross_down: boolean; values: number[] } | undefined;
   const aroon = ((chart as any)?.aroon ?? (symData as any)?.aroon) as { up: number | null; down: number | null; up_gt_down: boolean; down_gt_up: boolean; up_values: number[]; down_values: number[] } | undefined;
+  const adx   = ((chart as any)?.adx   ?? (symData as any)?.adx)   as { value: number | null; below_threshold: boolean; values: number[] } | undefined;
 
   const isBoom  = symbol?.startsWith("BOOM")  ?? false;
   const isCrash = symbol?.startsWith("CRASH") ?? false;
@@ -111,6 +124,7 @@ export default function SymbolDetail() {
   const dpoValues: number[]       = dpo?.values       ?? [];
   const aroonUpValues: number[]   = aroon?.up_values   ?? [];
   const aroonDownValues: number[] = aroon?.down_values ?? [];
+  const adxValues: number[]       = adx?.values        ?? [];
 
   const dpoChartData = dpoValues.map((v, i) => ({ idx: i, dpo: v }));
 
@@ -124,6 +138,9 @@ export default function SymbolDetail() {
   const dpoMax = dpoValues.length
     ? Math.ceil(Math.max(Math.abs(Math.max(...dpoValues)), Math.abs(Math.min(...dpoValues))) * 1.1)
     : 100;
+
+  const adxChartData = adxValues.map((v, i) => ({ idx: i, adx: v }));
+  const adxMax = adxValues.length ? Math.ceil(Math.max(...adxValues) * 1.1) : 50;
 
   return (
     <div className="min-h-screen bg-[#0d1117] text-foreground">
@@ -444,11 +461,103 @@ export default function SymbolDetail() {
         </div>
       </div>
 
+      {/* ── ADX Chart ── */}
+      <div className="px-5 pb-5">
+        <div className="rounded-lg border border-[#1e293b] bg-[#0d1117] overflow-hidden">
+          <div className="px-4 py-3 border-b border-[#1e293b] flex items-center justify-between">
+            <div>
+              <span className="text-sm font-mono font-semibold text-foreground">ADX(120)</span>
+              <span className="text-[11px] font-mono text-[#6b7280] ml-2">
+                Average Directional Index · period 120 · trade gate: ADX &lt; 10
+              </span>
+            </div>
+            {adx?.value != null && (
+              <div className="flex items-center gap-3">
+                <span className="text-[11px] font-mono text-[#6b7280]">Current:</span>
+                <span className={`text-sm font-bold font-mono tabular-nums ${adx.below_threshold ? "text-green-400" : "text-yellow-400"}`}>
+                  {adx.value.toFixed(2)}
+                </span>
+                <span className={`text-[11px] font-bold font-mono px-2 py-0.5 rounded border ${
+                  adx.below_threshold
+                    ? "text-green-400 border-green-500/30 bg-green-500/10"
+                    : "text-yellow-400 border-yellow-500/30 bg-yellow-500/10"
+                }`}>
+                  {adx.below_threshold ? "< 10 ✓ Gate Open" : "≥ 10 ✗ Gate Closed"}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="px-4 pt-2 pb-1 grid grid-cols-3 gap-3 text-[10px] font-mono">
+            <div className="bg-[#111827] border border-[#1e293b] rounded px-3 py-2">
+              <div className="text-[#6b7280] uppercase tracking-wide mb-1">What it measures</div>
+              <div className="text-[#9ca3af]">
+                Strength of the current trend (not direction). Uses <span className="text-white">Wilder smoothing</span> over 120 bars. Low ADX = weak/range-bound market.
+              </div>
+            </div>
+            <div className="bg-[#111827] border border-[#1e293b] rounded px-3 py-2">
+              <div className="text-[#6b7280] uppercase tracking-wide mb-1">Trade gate logic</div>
+              <div className="text-[#9ca3af]">
+                <span className="text-green-400">ADX &lt; 10</span>: market is range-bound → trade gate <span className="text-green-400">OPEN</span> ·
+                <span className="text-yellow-400"> ADX ≥ 10</span>: trending → gate <span className="text-yellow-400">CLOSED</span>, no trade
+              </div>
+            </div>
+            <div className="bg-[#111827] border border-[#1e293b] rounded px-3 py-2">
+              <div className="text-[#6b7280] uppercase tracking-wide mb-1">Reading the chart</div>
+              <div className="text-[#9ca3af]">
+                <span className="text-green-400">Below dashed line</span> = gate open, bot may trade ·
+                <span className="text-yellow-400"> Above dashed line</span> = gate closed, no trade fires
+              </div>
+            </div>
+          </div>
+
+          <div className="px-4 pt-2 pb-4">
+            {adxChartData.length === 0 ? (
+              <Skeleton className="h-[160px] w-full rounded" />
+            ) : (
+              <ResponsiveContainer width="100%" height={160}>
+                <LineChart data={adxChartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
+                  <XAxis dataKey="idx" hide />
+                  <YAxis
+                    domain={[0, adxMax]}
+                    tick={{ fill: "#6b7280", fontSize: 10, fontFamily: "monospace" }}
+                    tickFormatter={(v) => v.toFixed(0)}
+                    width={30}
+                  />
+                  <ReferenceLine y={10} stroke="#22c55e" strokeWidth={1.5} strokeDasharray="4 2" label={{ value: "10", position: "insideTopRight", fill: "#22c55e", fontSize: 10, fontFamily: "monospace" }} />
+                  <Tooltip content={<AdxTooltip />} />
+                  <Line
+                    type="monotone"
+                    dataKey="adx"
+                    dot={false}
+                    stroke="#f59e0b"
+                    strokeWidth={1.5}
+                    isAnimationActive={false}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            )}
+            <div className="flex items-center gap-4 mt-1 text-[10px] font-mono text-[#4b5563]">
+              <span className="flex items-center gap-1">
+                <span className="inline-block w-3 h-0.5 bg-amber-500"></span>
+                ADX(120)
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="inline-block w-3 h-0.5 bg-green-500" style={{ borderTop: "1px dashed #22c55e" }}></span>
+                Threshold = 10 (trade gate)
+              </span>
+              <span className="ml-auto">Last {adxChartData.length} bars</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
       {/* ── Footer ── */}
       <div className="px-5 pb-5 text-[10px] font-mono text-[#4b5563]">
-        Strategy: DPO(500) + Aroon(350) ·
-        BOOM=SELL: DPO crosses below 0 + Aroon Down &gt; Up ·
-        CRASH=BUY: DPO crosses above 0 + Aroon Up &gt; Down ·
+        Strategy: DPO(500) + Aroon(350) + ADX(120) &lt; 10 ·
+        BOOM=SELL: DPO crosses below 0 + Aroon Down &gt; Up + ADX &lt; 10 ·
+        CRASH=BUY: DPO crosses above 0 + Aroon Up &gt; Down + ADX &lt; 10 ·
         SL $0.50 · TP $2.00 · Cooldown 5 min per symbol
       </div>
     </div>
