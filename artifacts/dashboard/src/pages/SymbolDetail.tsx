@@ -193,7 +193,7 @@ export default function SymbolDetail() {
       <div className="px-5 py-2 flex items-center gap-5 border-b border-[#1e293b] bg-[#0d1117]">
         <div className="flex items-center gap-2 text-xs font-mono text-[#9ca3af]">
           <span className="font-bold text-cyan-400">Strategy:</span>
-          DPO(500) zero-cross + Aroon(350) confirmation
+          DPO(500) zero-cross + Aroon(250) confirmation
         </div>
         <div className="flex items-center gap-3 ml-auto">
           {signalActive && (
@@ -221,7 +221,7 @@ export default function SymbolDetail() {
         )}
         {aroon && (
           <StatPill
-            label="Aroon(350) Up / Down"
+            label="Aroon(250) Up / Down"
             value={`${aroon.up?.toFixed(1) ?? "—"} / ${aroon.down?.toFixed(1) ?? "—"}`}
             color={aroon.up_gt_down ? "text-green-400" : aroon.down_gt_up ? "text-red-400" : "text-muted-foreground"}
           />
@@ -374,9 +374,9 @@ export default function SymbolDetail() {
         <div className="rounded-lg border border-[#1e293b] bg-[#0d1117] overflow-hidden">
           <div className="px-4 py-3 border-b border-[#1e293b] flex items-center justify-between">
             <div>
-              <span className="text-sm font-mono font-semibold text-foreground">Aroon(350)</span>
+              <span className="text-sm font-mono font-semibold text-foreground">Aroon(250)</span>
               <span className="text-[11px] font-mono text-[#6b7280] ml-2">
-                Up (green) / Down (red) · period 350 · scale 0–100
+                Up (green) / Down (red) · period 250 · scale 0–100
               </span>
             </div>
             {aroon?.up != null && aroon?.down != null && (
@@ -401,7 +401,7 @@ export default function SymbolDetail() {
             <div className="bg-[#111827] border border-[#1e293b] rounded px-3 py-2">
               <div className="text-[#6b7280] uppercase tracking-wide mb-1">What it measures</div>
               <div className="text-[#9ca3af]">
-                How recently the <span className="text-green-400">highest high</span> (Up) and <span className="text-red-400">lowest low</span> (Down) occurred within 350 bars (Aroon period).
+                How recently the <span className="text-green-400">highest high</span> (Up) and <span className="text-red-400">lowest low</span> (Down) occurred within 250 bars (Aroon period).
               </div>
             </div>
             <div className="bg-[#111827] border border-[#1e293b] rounded px-3 py-2">
@@ -555,7 +555,7 @@ export default function SymbolDetail() {
 
       {/* ── Footer ── */}
       <div className="px-5 pb-5 text-[10px] font-mono text-[#4b5563]">
-        Strategy: DPO(500) + Aroon(350) + ADX(120) &lt; 10 ·
+        Strategy: DPO(500) + Aroon(250) + ADX(120) &lt; 10 ·
         BOOM=SELL: DPO crosses below 0 + Aroon Down &gt; Up + ADX &lt; 10 ·
         CRASH=BUY: DPO crosses above 0 + Aroon Up &gt; Down + ADX &lt; 10 ·
         SL $0.50 · TP $2.00 · Cooldown 5 min per symbol

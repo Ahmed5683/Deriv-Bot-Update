@@ -53,7 +53,7 @@ EMA_SLOW            = 200    # EMA 200 (purple)
 
 # ── DPO + Aroon + ADX strategy settings ──────────────────────
 DPO_PERIOD          = 500    # Detrended Price Oscillator period
-AROON_PERIOD        = 350    # Aroon Up/Down period
+AROON_PERIOD        = 250    # Aroon Up/Down period
 ADX_PERIOD          = 120    # ADX period
 ADX_THRESHOLD       = 10.0   # Only trade when ADX < this value
 

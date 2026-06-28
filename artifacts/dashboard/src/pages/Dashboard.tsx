@@ -128,7 +128,7 @@ export default function Dashboard() {
             DERIV MARKET SCANNER
           </h1>
           <p className="text-xs text-muted-foreground font-mono mt-0.5">
-            DPO(500) + Aroon(350) · BOOM=SELL · CRASH=BUY · signal fires on DPO zero-cross + Aroon confirmation
+            DPO(500) + Aroon(250) · BOOM=SELL · CRASH=BUY · signal fires on DPO zero-cross + Aroon confirmation
             {tradingConfig
               ? tradingConfig.trading_enabled
                 ? <span className="text-green-400"> · Auto-trading ON{tradingConfig.trade_on_demo_only ? " (demo)" : " (LIVE)"} · ${tradingConfig.stake} SL${tradingConfig.stop_loss} TP${tradingConfig.take_profit}</span>
@@ -402,7 +402,7 @@ export default function Dashboard() {
         )}
 
         <div className="text-xs font-mono text-muted-foreground border-t border-border pt-4">
-          Strategy: DPO(500) + Aroon(350) + ADX(120) &lt; 10 ·
+          Strategy: DPO(500) + Aroon(250) + ADX(120) &lt; 10 ·
           BOOM=SELL: DPO crosses below 0 + Aroon Down &gt; Up + ADX &lt; 10 ·
           CRASH=BUY: DPO crosses above 0 + Aroon Up &gt; Down + ADX &lt; 10 ·
           SL $0.50 · TP $2.00 · Cooldown 5 min per symbol
