@@ -51,11 +51,9 @@ SYMBOL_CONFIG = {
 EMA_FAST            = 50     # EMA 50  (orange)
 EMA_SLOW            = 200    # EMA 200 (purple)
 
-# ── DPO + Aroon + ADX strategy settings ──────────────────────
+# ── DPO + Aroon strategy settings ────────────────────────────
 DPO_PERIOD          = 500    # Detrended Price Oscillator period
 AROON_PERIOD        = 250    # Aroon Up/Down period
-ADX_PERIOD          = 120    # ADX period
-ADX_THRESHOLD       = 10.0   # Only trade when ADX < this value
 
 CACHE_TTL           = 60
 TRADE_COOLDOWN_SECS = 300

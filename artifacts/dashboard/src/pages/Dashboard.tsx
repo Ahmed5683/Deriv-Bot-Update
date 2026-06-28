@@ -197,7 +197,6 @@ export default function Dashboard() {
                     <th className="text-right px-4 py-3">EMA200</th>
                     <th className="text-right px-4 py-3">DPO(500)</th>
                     <th className="text-center px-4 py-3">Aroon U/D</th>
-                    <th className="text-right px-4 py-3">ADX(120)</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -402,9 +401,9 @@ export default function Dashboard() {
         )}
 
         <div className="text-xs font-mono text-muted-foreground border-t border-border pt-4">
-          Strategy: DPO(500) + Aroon(250) + ADX(120) &lt; 10 ·
-          BOOM=SELL: DPO crosses below 0 + Aroon Down &gt; Up + ADX &lt; 10 ·
-          CRASH=BUY: DPO crosses above 0 + Aroon Up &gt; Down + ADX &lt; 10 ·
+          Strategy: DPO(500) + Aroon(250) ·
+          BOOM=SELL: DPO crosses below 0 + Aroon Down &gt; Up ·
+          CRASH=BUY: DPO crosses above 0 + Aroon Up &gt; Down ·
           SL $0.50 · TP $2.00 · Cooldown 5 min per symbol
         </div>
       </main>
