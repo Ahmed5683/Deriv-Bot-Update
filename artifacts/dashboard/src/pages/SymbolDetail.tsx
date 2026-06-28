@@ -209,17 +209,24 @@ export default function SymbolDetail() {
             color={aroon.up_gt_down ? "text-green-400" : aroon.down_gt_up ? "text-red-400" : "text-muted-foreground"}
           />
         )}
+        {(symData as any)?.adx && (
+          <StatPill
+            label={`ADX(120) ${(symData as any).adx.below_threshold ? "< 10 ✓" : "≥ 10 ✗"}`}
+            value={(symData as any).adx.value != null ? (symData as any).adx.value.toFixed(2) : "—"}
+            color={(symData as any).adx.below_threshold ? "text-green-400" : "text-red-400"}
+          />
+        )}
         {isBoom && dpo && aroon && (
           <StatPill
             label="BOOM signal conditions"
-            value={`DPO↑: ${dpo.cross_up ? "✓" : "✗"} AroonU>D: ${aroon.up_gt_down ? "✓" : "✗"}`}
+            value={`DPO↑: ${dpo.cross_up ? "✓" : "✗"} AroonU>D: ${aroon.up_gt_down ? "✓" : "✗"} ADX<10: ${(symData as any)?.adx?.below_threshold ? "✓" : "✗"}`}
             color={signalActive ? "text-green-400" : "text-muted-foreground"}
           />
         )}
         {isCrash && dpo && aroon && (
           <StatPill
             label="CRASH signal conditions"
-            value={`DPO↓: ${dpo.cross_down ? "✓" : "✗"} AroonD>U: ${aroon.down_gt_up ? "✓" : "✗"}`}
+            value={`DPO↓: ${dpo.cross_down ? "✓" : "✗"} AroonD>U: ${aroon.down_gt_up ? "✓" : "✗"} ADX<10: ${(symData as any)?.adx?.below_threshold ? "✓" : "✗"}`}
             color={signalActive ? "text-red-400" : "text-muted-foreground"}
           />
         )}

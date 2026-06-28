@@ -51,9 +51,11 @@ SYMBOL_CONFIG = {
 EMA_FAST            = 50     # EMA 50  (orange)
 EMA_SLOW            = 200    # EMA 200 (purple)
 
-# ── DPO + Aroon strategy settings ────────────────────────────
+# ── DPO + Aroon + ADX strategy settings ──────────────────────
 DPO_PERIOD          = 500    # Detrended Price Oscillator period
 AROON_PERIOD        = 350    # Aroon Up/Down period
+ADX_PERIOD          = 120    # ADX period
+ADX_THRESHOLD       = 10.0   # Only trade when ADX < this value
 
 CACHE_TTL           = 60
 TRADE_COOLDOWN_SECS = 300
@@ -319,6 +321,68 @@ def calc_aroon(candles: List[Dict], period: int = AROON_PERIOD) -> Dict:
     }
 
 
+def calc_adx(candles: List[Dict], period: int = ADX_PERIOD) -> Dict:
+    """Average Directional Index (Wilder smoothing).
+
+    Returns current ADX value and last 100 historical values.
+    ADX < ADX_THRESHOLD → low-trend / range-bound market (our trade entry condition).
+    """
+    if len(candles) < period * 2 + 1:
+        return {"value": None, "below_threshold": False, "values": []}
+
+    highs  = [float(c["high"])  for c in candles]
+    lows   = [float(c["low"])   for c in candles]
+    closes = [float(c["close"]) for c in candles]
+
+    tr_list, pdm_list, ndm_list = [], [], []
+    for i in range(1, len(candles)):
+        h, l, pc = highs[i], lows[i], closes[i - 1]
+        tr  = max(h - l, abs(h - pc), abs(l - pc))
+        pdm = max(highs[i] - highs[i - 1], 0) if (highs[i] - highs[i - 1]) > (lows[i - 1] - lows[i]) else 0.0
+        ndm = max(lows[i - 1] - lows[i], 0)   if (lows[i - 1] - lows[i]) > (highs[i] - highs[i - 1]) else 0.0
+        tr_list.append(tr)
+        pdm_list.append(pdm)
+        ndm_list.append(ndm)
+
+    def wilder_smooth(data: List[float], p: int) -> List[float]:
+        if len(data) < p:
+            return []
+        smoothed = [sum(data[:p])]
+        for v in data[p:]:
+            smoothed.append(smoothed[-1] - smoothed[-1] / p + v)
+        return smoothed
+
+    atr  = wilder_smooth(tr_list,  period)
+    pdi  = wilder_smooth(pdm_list, period)
+    ndi  = wilder_smooth(ndm_list, period)
+
+    min_len = min(len(atr), len(pdi), len(ndi))
+    if min_len == 0:
+        return {"value": None, "below_threshold": False, "values": []}
+
+    dx_list = []
+    for i in range(min_len):
+        a = atr[i]
+        if a == 0:
+            dx_list.append(0.0)
+            continue
+        pdi_val = 100 * pdi[i] / a
+        ndi_val = 100 * ndi[i] / a
+        denom   = pdi_val + ndi_val
+        dx_list.append(100 * abs(pdi_val - ndi_val) / denom if denom else 0.0)
+
+    adx_vals = wilder_smooth(dx_list, period)
+    if not adx_vals:
+        return {"value": None, "below_threshold": False, "values": []}
+
+    current = round(adx_vals[-1], 2)
+    return {
+        "value":           current,
+        "below_threshold": current < ADX_THRESHOLD,
+        "values":          [round(v, 2) for v in adx_vals[-100:]],
+    }
+
+
 # ──────────────────────────────────────────────────
 # Analysis
 # ──────────────────────────────────────────────────
@@ -341,6 +405,7 @@ async def analyze_symbol(symbol: str, config: Dict) -> Optional[Dict]:
 
         dpo        = calc_dpo(closes, DPO_PERIOD)
         aroon      = calc_aroon(candles, AROON_PERIOD)
+        adx        = calc_adx(candles, ADX_PERIOD)
         state_info = detect_ema_state(price, trend, ema50 or 0, ema200 or 0)
 
         volatility = round(
@@ -363,6 +428,7 @@ async def analyze_symbol(symbol: str, config: Dict) -> Optional[Dict]:
             "description":   state_info["description"],
             "dpo":           dpo,
             "aroon":         aroon,
+            "adx":           adx,
             "ema_cross": {
                 "bullish_cross": ema_data["bullish_cross"],
                 "bearish_cross": ema_data["bearish_cross"],
@@ -594,9 +660,9 @@ async def _place_multiplier_trade(symbol: str, contract_type: str) -> Dict:
 
 
 async def _trigger_trade_if_confirmed(sym: Dict) -> None:
-    """DPO + Aroon strategy:
-      BOOM  symbols → BUY  (MULTUP):   DPO crosses above 0  AND  Aroon Up > Aroon Down
-      CRASH symbols → SELL (MULTDOWN): DPO crosses below 0  AND  Aroon Down > Aroon Up
+    """DPO + Aroon + ADX strategy:
+      BOOM  symbols → BUY  (MULTUP):   DPO crosses above 0  AND  Aroon Up > Aroon Down  AND ADX < 10
+      CRASH symbols → SELL (MULTDOWN): DPO crosses below 0  AND  Aroon Down > Aroon Up  AND ADX < 10
     """
     global _trade_log, _trade_cooldown
 
@@ -608,19 +674,25 @@ async def _trigger_trade_if_confirmed(sym: Dict) -> None:
 
     dpo   = sym.get("dpo")   or {}
     aroon = sym.get("aroon") or {}
+    adx   = sym.get("adx")   or {}
+
+    # ADX filter — only trade in low-trend / range-bound conditions
+    adx_val = adx.get("value")
+    if adx_val is None or adx_val >= ADX_THRESHOLD:
+        return
 
     if is_boom:
         # Buy signal: DPO crosses from − to + AND Aroon Up dominant
         if not (dpo.get("cross_up") and aroon.get("up_gt_down")):
             return
         contract_type = "MULTUP"
-        signal_label  = "DPO↑ Aroon Up>"
+        signal_label  = f"DPO↑ Aroon Up> ADX{adx_val:.1f}<{ADX_THRESHOLD}"
     else:
         # Sell signal: DPO crosses from + to − AND Aroon Down dominant
         if not (dpo.get("cross_down") and aroon.get("down_gt_up")):
             return
         contract_type = "MULTDOWN"
-        signal_label  = "DPO↓ Aroon Dn>"
+        signal_label  = f"DPO↓ Aroon Dn> ADX{adx_val:.1f}<{ADX_THRESHOLD}"
 
     now = time.time()
     if now - _trade_cooldown.get(symbol, 0) < TRADE_COOLDOWN_SECS:

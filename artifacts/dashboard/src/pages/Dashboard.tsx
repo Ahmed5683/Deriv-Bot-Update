@@ -197,12 +197,14 @@ export default function Dashboard() {
                     <th className="text-right px-4 py-3">EMA200</th>
                     <th className="text-right px-4 py-3">DPO(500)</th>
                     <th className="text-center px-4 py-3">Aroon U/D</th>
+                    <th className="text-right px-4 py-3">ADX(120)</th>
                   </tr>
                 </thead>
                 <tbody>
                   {symbols.map((sym: SymbolAnalysis) => {
                     const dpo      = (sym as any).dpo   as { value: number | null; cross_up: boolean; cross_down: boolean } | undefined;
                     const aroon    = (sym as any).aroon as { up: number | null; down: number | null; up_gt_down: boolean; down_gt_up: boolean } | undefined;
+                    const adx      = (sym as any).adx   as { value: number | null; below_threshold: boolean } | undefined;
                     const ema50    = (sym as any).ema50  as number | null | undefined;
                     const ema200   = (sym as any).ema200 as number | null | undefined;
                     const dpoVal   = dpo?.value ?? null;
@@ -249,6 +251,10 @@ export default function Dashboard() {
                         <td className={`px-4 py-3 text-center text-xs font-mono tabular-nums ${aroonColor}`}>
                           {aroonLabel}
                         </td>
+                        <td className={`px-4 py-3 text-right text-xs font-bold tabular-nums ${adx?.below_threshold ? "text-green-400" : adx?.value != null ? "text-red-400" : "text-muted-foreground"}`}>
+                          {adx?.value != null ? adx.value.toFixed(1) : "—"}
+                          {adx?.below_threshold && <span className="ml-1 text-[10px] text-green-400">✓</span>}
+                        </td>
                       </tr>
                     );
                   })}
@@ -268,11 +274,13 @@ export default function Dashboard() {
               {symbols.map(s => {
                 const dpo      = (s as any).dpo   as { value: number | null; cross_up: boolean; cross_down: boolean } | undefined;
                 const aroon    = (s as any).aroon as { up: number | null; down: number | null; up_gt_down: boolean; down_gt_up: boolean } | undefined;
+                const adxS     = (s as any).adx   as { value: number | null; below_threshold: boolean } | undefined;
                 const isBoom   = s.symbol.startsWith("BOOM");
                 const dpoOk    = isBoom ? (dpo?.cross_up ?? false) : (dpo?.cross_down ?? false);
                 const aroonOk  = isBoom ? (aroon?.up_gt_down ?? false) : (aroon?.down_gt_up ?? false);
+                const adxOk    = adxS?.below_threshold ?? false;
                 const direction= isBoom ? "BUY" : "SELL";
-                const ready    = dpoOk && aroonOk;
+                const ready    = dpoOk && aroonOk && adxOk;
                 const inCooldown = (tradingStatus.cooldowns[s.symbol] ?? 0) > 0;
                 const sigColor = isBoom ? "text-green-400" : "text-red-400";
                 const sigBg    = isBoom ? "bg-green-500/15 text-green-400" : "bg-red-500/15 text-red-400";
@@ -315,6 +323,12 @@ export default function Dashboard() {
                         {aroonOk ? "✓" : "✗"} Aroon {isBoom ? "Up>" : "Dn>"}
                         <span className="ml-auto text-[10px] text-muted-foreground">
                           {aroon ? `${aroon.up?.toFixed(0)}/${aroon.down?.toFixed(0)}` : "—"}
+                        </span>
+                      </div>
+                      <div className={`text-xs font-mono flex items-center gap-1 ${adxOk ? sigColor : "text-muted-foreground/40"}`}>
+                        {adxOk ? "✓" : "✗"} ADX &lt; 10
+                        <span className="ml-auto text-[10px] text-muted-foreground">
+                          {adxS?.value != null ? adxS.value.toFixed(1) : "—"}
                         </span>
                       </div>
                     </div>
@@ -388,9 +402,9 @@ export default function Dashboard() {
         )}
 
         <div className="text-xs font-mono text-muted-foreground border-t border-border pt-4">
-          Strategy: DPO(500) + Aroon(350) ·
-          BOOM=SELL: DPO crosses below 0 + Aroon Down &gt; Up ·
-          CRASH=BUY: DPO crosses above 0 + Aroon Up &gt; Down ·
+          Strategy: DPO(500) + Aroon(350) + ADX(120) &lt; 10 ·
+          BOOM=SELL: DPO crosses below 0 + Aroon Down &gt; Up + ADX &lt; 10 ·
+          CRASH=BUY: DPO crosses above 0 + Aroon Up &gt; Down + ADX &lt; 10 ·
           SL $0.50 · TP $2.00 · Cooldown 5 min per symbol
         </div>
       </main>
